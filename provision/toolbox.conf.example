@@ -1,0 +1,27 @@
+# Condeco Toolbox configuration (optional).
+# Copy to toolbox.conf next to condeco-toolbox.sh and change what you need.
+# Every line is optional; the values below are the defaults.
+
+# APKs offered by "4) Apps > Install"
+#APK_DIR="$HERE/apks"
+
+# Per-device data: original boot image, built images, firmware info
+#DATA_DIR="$HERE/devices"
+
+# Full eMMC backups from "1) Backup / read device"
+#BACKUP_DIR="$HERE/backups"
+
+# ADB public key built into the boot images (created by adb on first start)
+#ADB_PUBKEY="$HOME/.android/adbkey.pub"
+
+# Default delay of the autostart after boot_completed, in seconds
+#AUTOSTART_DELAY=20
+
+# 1 = touch follows display rotation (boot images override /system/usr/idc), 0 = off
+#TOUCH_ROTATION_FIX=1
+
+# 1 = boot images start the Room Screen LED daemon (init service toolbox_led), 0 = off
+#LED_SERVICE=1
+
+# Packages shown and switched by "3) Updates"
+#UPDATE_PKGS=(Condeco.Connectv2 com.condecosoftware.connectv2install com.fsl.android.ota)

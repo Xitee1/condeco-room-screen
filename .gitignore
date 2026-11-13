@@ -1,0 +1,13 @@
+# per-device data and backups created by the toolbox (private, large)
+provision/devices/
+provision/backups/
+provision/toolbox.conf
+
+# browser APK, download separately (see provision/apks/README.md)
+provision/apks/cromite.apk
+
+# build output of the LED app
+led-app/build/
+
+# disk images
+*.img
