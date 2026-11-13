@@ -23,7 +23,8 @@ import java.util.concurrent.Executors;
  *
  *   GET  /api/led      current state
  *   POST /api/led      change state, body e.g. {"rgb":"FF8000","brightness":128} or {"on":false}
- *   GET  /api/status   daemon, LED service and MQTT status
+ *   GET  /api/card     last card read by the card reader
+ *   GET  /api/status   daemon, LED service, card reader and MQTT status
  *   GET  /api/config   settings (only from this device)
  *   POST /api/config   change settings (only from this device)
  *
@@ -34,14 +35,16 @@ final class HttpApi {
     private static final int MAX_BODY = 8192;
 
     private final Led led;
+    private final Rfid rfid;
     private final Store store;
     private final Mqtt mqtt;
     private final String serial;
     private final ServerSocket server;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
 
-    HttpApi(Led led, Store store, Mqtt mqtt, String serial, int port) throws IOException {
+    HttpApi(Led led, Rfid rfid, Store store, Mqtt mqtt, String serial, int port) throws IOException {
         this.led = led;
+        this.rfid = rfid;
         this.store = store;
         this.mqtt = mqtt;
         this.serial = serial;
@@ -131,7 +134,7 @@ final class HttpApi {
     }
 
     private void route(Socket s, String method, String path, String body, boolean local)
-            throws IOException, JSONException {
+            throws Exception {
         if (path.equals("/api/led")) {
             if (method.equals("GET")) {
                 respond(s, 200, ledJson());
@@ -143,6 +146,8 @@ final class HttpApi {
             } else {
                 respond(s, 405, error("Method not allowed"));
             }
+        } else if (path.equals("/api/card") && method.equals("GET")) {
+            respond(s, 200, Mqtt.cardJson(rfid.last()));
         } else if (path.equals("/api/status") && method.equals("GET")) {
             respond(s, 200, statusJson());
         } else if (path.equals("/api/config")) {
@@ -188,7 +193,18 @@ final class HttpApi {
         String err = led.lastError();
         o.put("led_error", err == null ? JSONObject.NULL : err);
         o.put("mqtt", mqtt.statusJson());
+        o.put("card_reader", readerJson());
         return o;
+    }
+
+    private JSONObject readerJson() throws JSONException {
+        JSONObject r = new JSONObject();
+        int f = rfid.formats();
+        r.put("card_types", f < 0 ? JSONObject.NULL : f);
+        String err = rfid.lastError();
+        r.put("error", err == null ? JSONObject.NULL : err);
+        r.put("last_card", Mqtt.cardJson(rfid.last()));
+        return r;
     }
 
     private JSONObject configJson() throws JSONException {
@@ -203,10 +219,14 @@ final class HttpApi {
         o.put("mqtt_discovery_prefix", store.get("mqtt.discovery_prefix"));
         o.put("mqtt_base_topic", mqtt.baseTopic());
         o.put("mqtt", mqtt.statusJson());
+        o.put("card_reader", readerJson());
+        o.put("version", Main.VERSION);
+        o.put("serial", serial);
         return o;
     }
 
-    private void applyConfig(JSONObject c) throws JSONException {
+    private void applyConfig(JSONObject c) throws Exception {
+        String before = mqttSettings();
         if (c.has("mqtt_enabled")) {
             store.set("mqtt.enabled", Boolean.toString(c.getBoolean("mqtt_enabled")));
         }
@@ -230,7 +250,21 @@ final class HttpApi {
         }
         store.saveConfig();
         Log.i("Settings changed");
-        mqtt.restart();
+        if (!mqttSettings().equals(before)) {
+            mqtt.restart();
+        }
+        if (c.has("card_types")) {
+            int wanted = c.getInt("card_types") & 0x0F;
+            if (wanted != rfid.formats() && rfid.setFormats(wanted) == null) {
+                throw new IOException("Card reader did not answer");
+            }
+        }
+    }
+
+    private String mqttSettings() {
+        return store.get("mqtt.enabled") + "|" + store.get("mqtt.host") + "|" + store.get("mqtt.port") + "|"
+                + store.get("mqtt.user") + "|" + store.get("mqtt.password") + "|"
+                + store.get("mqtt.discovery_prefix");
     }
 
     private static JSONObject error(String msg) {

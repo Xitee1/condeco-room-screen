@@ -16,20 +16,33 @@ import java.nio.charset.StandardCharsets;
 
 /**
  * Minimal MQTT 3.1.1 client (QoS 0) that exposes the LED to Home Assistant as a
- * light with the JSON schema and MQTT discovery.
+ * light with the JSON schema and the card reader as a sensor, both with MQTT discovery.
  *
- *   <prefix>/light/roomscreen_<serial>/led/config   discovery (retained)
- *   roomscreen/<serial>/status                      online / offline (retained, last will)
- *   roomscreen/<serial>/led/state                   {"state":"ON","brightness":..,"color_mode":"rgb","color":{..}}
- *   roomscreen/<serial>/led/set                     commands from Home Assistant
+ *   <prefix>/light/roomscreen_<serial>/led/config    discovery of the LED (retained)
+ *   <prefix>/sensor/roomscreen_<serial>/card/config  discovery of the card sensor (retained)
+ *   roomscreen/<serial>/status                       online / offline (retained, last will)
+ *   roomscreen/<serial>/led/state                    {"state":"ON","brightness":..,"color_mode":"rgb","color":{..}}
+ *   roomscreen/<serial>/led/set                      commands from Home Assistant
+ *   roomscreen/<serial>/card/state                   last card {"id":"A1B2C3D4","time":"2026-11-13T22:50:09+01:00"} (retained)
+ *   <prefix>/switch/roomscreen_<serial>/card_<type>/config   discovery of one switch per card type (retained)
+ *   roomscreen/<serial>/card_types/state             {"iso14443a":"ON","iso15693":"OFF","iclass":"OFF","hid":"OFF"} (retained)
+ *   roomscreen/<serial>/card_types/<type>/set        ON / OFF from Home Assistant
  */
-final class Mqtt implements Led.Listener {
+final class Mqtt implements Led.Listener, Rfid.Listener {
     private static final int KEEP_ALIVE = 60;
 
     private final Led led;
+    private final Rfid rfid;
     private final Store store;
     private final String serial;
     private final Object writeLock = new Object();
+
+    /** Card types: key in topics, bit of reader command M, name in Home Assistant. */
+    private static final String[] TYPE_KEYS = {"iso14443a", "iso15693", "iclass", "hid"};
+    private static final int[] TYPE_BITS = {Rfid.FORMAT_ISO14443A, Rfid.FORMAT_ISO15693, Rfid.FORMAT_ICLASS, Rfid.FORMAT_HID};
+    private static final String[] TYPE_NAMES = {
+            "Card type ISO 14443A (Mifare)", "Card type ISO 15693", "Card type HID iClass", "Card type HID Prox",
+    };
 
     private volatile Thread thread;
     private volatile Socket socket;
@@ -37,8 +50,9 @@ final class Mqtt implements Led.Listener {
     private volatile boolean connected;
     private volatile String lastError;
 
-    Mqtt(Led led, Store store, String serial) {
+    Mqtt(Led led, Rfid rfid, Store store, String serial) {
         this.led = led;
+        this.rfid = rfid;
         this.store = store;
         this.serial = serial;
     }
@@ -53,6 +67,18 @@ final class Mqtt implements Led.Listener {
 
     private String stateTopic() {
         return baseTopic() + "/led/state";
+    }
+
+    private String cardTopic() {
+        return baseTopic() + "/card/state";
+    }
+
+    private String typesTopic() {
+        return baseTopic() + "/card_types/state";
+    }
+
+    private String typeCommandTopic(String key) {
+        return baseTopic() + "/card_types/" + key + "/set";
     }
 
     private String availabilityTopic() {
@@ -153,6 +179,7 @@ final class Mqtt implements Led.Listener {
 
         send(subscribePacket(1, commandTopic()));
         send(subscribePacket(2, discoveryPrefix() + "/status"));
+        send(subscribePacket(3, baseTopic() + "/card_types/+/set"));
         announce();
 
         final Socket current = s;
@@ -201,6 +228,12 @@ final class Mqtt implements Led.Listener {
                 led.apply(fromHomeAssistant(led.state(), new JSONObject(payload)));
             } else if (topic.equals(discoveryPrefix() + "/status") && payload.equals("online")) {
                 announce();
+            } else {
+                for (int i = 0; i < TYPE_KEYS.length; i++) {
+                    if (topic.equals(typeCommandTopic(TYPE_KEYS[i]))) {
+                        switchType(TYPE_BITS[i], "ON".equalsIgnoreCase(payload.trim()));
+                    }
+                }
             }
         } catch (Exception e) {
             Log.w("MQTT command ignored: " + e.getMessage() + " (" + payload + ")");
@@ -233,6 +266,71 @@ final class Mqtt implements Led.Listener {
         }
     }
 
+    @Override
+    public void onCard(Rfid.Card card) {
+        if (!connected) {
+            return;
+        }
+        try {
+            publish(cardTopic(), cardJson(card).toString(), true);
+        } catch (Exception e) {
+            Log.w("MQTT card not sent: " + e.getMessage());
+        }
+    }
+
+    /** Changes one card type in the reader; runs apart from the MQTT read loop. */
+    private void switchType(final int bit, final boolean on) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    int current = rfid.formats();
+                    if (current < 0) {
+                        Integer f = rfid.queryFormats();
+                        if (f == null) {
+                            throw new IllegalStateException("card reader did not answer");
+                        }
+                        current = f;
+                    }
+                    int wanted = on ? current | bit : current & ~bit;
+                    if (wanted == current) {
+                        onCardTypes(current);
+                    } else if (rfid.setFormats(wanted) == null) {
+                        throw new IllegalStateException("card reader did not answer");
+                    }
+                } catch (Exception e) {
+                    Log.w("Card type not changed: " + e.getMessage());
+                    onCardTypes(rfid.formats());
+                }
+            }
+        }, "mqtt-card-type");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    @Override
+    public void onCardTypes(int types) {
+        if (!connected || types < 0) {
+            return;
+        }
+        try {
+            JSONObject o = new JSONObject();
+            for (int i = 0; i < TYPE_KEYS.length; i++) {
+                o.put(TYPE_KEYS[i], (types & TYPE_BITS[i]) != 0 ? "ON" : "OFF");
+            }
+            publish(typesTopic(), o.toString(), true);
+        } catch (Exception e) {
+            Log.w("MQTT card types not sent: " + e.getMessage());
+        }
+    }
+
+    static JSONObject cardJson(Rfid.Card c) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("id", c == null ? JSONObject.NULL : c.id);
+        o.put("time", c == null ? JSONObject.NULL : c.isoTime());
+        return o;
+    }
+
     private void announce() throws IOException, JSONException {
         String id = "roomscreen_" + serial;
         JSONObject device = new JSONObject();
@@ -255,8 +353,40 @@ final class Mqtt implements Led.Listener {
         cfg.put("device", device);
 
         publish(discoveryPrefix() + "/light/" + id + "/led/config", cfg.toString(), true);
+
+        JSONObject card = new JSONObject();
+        card.put("name", "Last card");
+        card.put("unique_id", id + "_card");
+        card.put("object_id", id + "_card");
+        card.put("icon", "mdi:card-account-details");
+        card.put("state_topic", cardTopic());
+        card.put("value_template", "{{ value_json.id }}");
+        card.put("json_attributes_topic", cardTopic());
+        card.put("availability_topic", availabilityTopic());
+        card.put("device", device);
+        publish(discoveryPrefix() + "/sensor/" + id + "/card/config", card.toString(), true);
+
+        for (int i = 0; i < TYPE_KEYS.length; i++) {
+            JSONObject sw = new JSONObject();
+            sw.put("name", TYPE_NAMES[i]);
+            sw.put("unique_id", id + "_card_" + TYPE_KEYS[i]);
+            sw.put("object_id", id + "_card_" + TYPE_KEYS[i]);
+            sw.put("icon", "mdi:card-bulleted-settings");
+            sw.put("entity_category", "config");
+            sw.put("command_topic", typeCommandTopic(TYPE_KEYS[i]));
+            sw.put("state_topic", typesTopic());
+            sw.put("value_template", "{{ value_json." + TYPE_KEYS[i] + " }}");
+            sw.put("availability_topic", availabilityTopic());
+            sw.put("device", device);
+            publish(discoveryPrefix() + "/switch/" + id + "/card_" + TYPE_KEYS[i] + "/config", sw.toString(), true);
+        }
+
         publish(availabilityTopic(), "online", true);
         publish(stateTopic(), stateJson(led.state()).toString(), true);
+        if (rfid.last() != null) {
+            publish(cardTopic(), cardJson(rfid.last()).toString(), true);
+        }
+        onCardTypes(rfid.formats());
     }
 
     private static JSONObject stateJson(LedState s) throws JSONException {
