@@ -14,7 +14,7 @@ import java.lang.reflect.Method;
  * the MQTT bridge.
  */
 public final class Main {
-    static final String VERSION = "0.4";
+    static final String VERSION = "0.5";
 
     private Main() {
     }

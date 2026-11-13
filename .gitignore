@@ -11,3 +11,7 @@ led-app/build/
 
 # disk images
 *.img
+
+# own wallpaper images
+provision/wallpapers/*
+!provision/wallpapers/README.md

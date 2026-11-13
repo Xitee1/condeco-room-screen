@@ -1,9 +1,9 @@
 # Condeco Toolbox
 
 Turn Condeco V2 meeting room screens (NXP i.MX6 DualLite, Android 8.0, 8 GB eMMC)
-into general-purpose tablets: back up the eMMC, get ADB, disable the vendor
-updates, manage apps, set orientation and launcher, and start an app or a URL
-at boot.
+into general-purpose tablets: read and back up the eMMC, start Android with ADB,
+disable the vendor updates, manage apps, set orientation and launcher, start an
+app or a URL at boot, and flash it all permanently.
 
 No soldering, no serial console: DIP switch, micro-USB and the 12V supply.
 
@@ -11,7 +11,7 @@ No soldering, no serial console: DIP switch, micro-USB and the 12V supply.
 ```bash
 ./condeco-toolbox.sh                 # interactive menu
 ./condeco-toolbox.sh status          # or jump to one section:
-                                     # status, backup, adb, updates, apps, mods, autostart
+                                     # status, read, backup, ram, updates, apps, mods, autostart, flash
 ./condeco-toolbox.sh key back        # send back, home or recents (rescue without navigation bar)
 ./condeco-toolbox.sh --serial <SN>   # when more than one tablet is connected
 ```
@@ -29,23 +29,32 @@ No soldering, no serial console: DIP switch, micro-USB and the 12V supply.
 | Key | Section | What it does |
 |---|---|---|
 | s | Status / verify | State (adb, fastboot, ums, download mode), boot device, firmware, autostart, foreground app, launcher, rotation, update packages |
-| 1 | Backup / read device | Loads `uboot-ums.imx`, reads the boot partition, the firmware info and the touch config files (always), offers a full eMMC backup (optional, about 35 minutes) |
-| 2 | Get ADB access | Loads `uboot-fastboot.imx` and boots an ADB image from RAM. Writes nothing |
-| 3 | Updates | Shows the vendor update packages, disables or enables them all |
-| 4 | Apps | Installs an APK from `apks/` or any path, uninstalls user apps, lists user apps |
-| 5 | Mods | Orientation (landscape, portrait, flipped, auto-rotate), launcher (lists every installed launcher), navigation buttons (enables an accessibility service plus "display over other apps"), send key (back, home, recents) |
-| 6 | Autostart | Builds a boot image that starts an app or a URL (in a chosen browser) after boot, then tests it in RAM or flashes it (fastboot with the DIP on normal, U-Boot ums with the DIP on download) |
+| 1 | Read device | Loads `uboot-ums.imx` and reads what the toolbox needs: the boot partition (basis of every boot image), the firmware info and the touch config files. Takes seconds |
+| 2 | Full backup | Copies the whole eMMC (optional, about 35 minutes). The toolbox never uses it, it is only a safety net. Runs right after step 1 without a power cycle |
+| 3 | Boot to RAM | Builds the current boot image and boots it from RAM: Android with ADB, touch fix, LED daemon and the saved autostart. Writes nothing |
+| 4 | Updates | Shows the vendor update packages, disables or enables them all |
+| 5 | Apps | Installs an APK from `apks/` or any path, uninstalls user apps, lists user apps |
+| 6 | Mods | Orientation (landscape, portrait, flipped, auto-rotate), launcher (lists every installed launcher), navigation buttons (enables an accessibility service plus "display over other apps"), wallpaper (an image from `wallpapers/` or any path, or reset; see below), send key (back, home, recents) |
+| 7 | Autostart | Chooses an app, a URL (in a chosen browser) or nothing to start after boot. Only saves the setting (`devices/<serial>/autostart.cmd`, `autostart.txt`); marked with `*` in the menu because it takes effect only with step 8 |
+| 8 | Permanently flash | Builds the current boot image and writes it to the boot partition (fastboot with the DIP on normal, U-Boot ums with the DIP on download) |
+
+Steps 4 to 7 need Android with ADB (step 3). Step 8 works from every state: with
+ADB, in fastboot, as USB disk or in download mode. Updates, apps and mods change
+Android's data directly and stay as they are; only what is in the boot image
+(ADB, touch fix, LED daemon, autostart) needs step 8 to survive a power cycle.
 
 ## Typical run on a new tablet
 1. Power off, DIP switch on **download** (`Off, On, Off, Off`, ON = switch to the right), micro-USB to the PC, connect 12V. The PC shows `15a2:0061`.
-2. **1) Backup / read device.** Reads the tablet's own boot partition into `devices/<serial>/boot-original.img`. Answer the full backup question as you like.
-3. Disconnect 12V briefly (the tablet stays a USB disk until power is cut). **2) Get ADB access.**
-4. **3) Updates > Disable all.** Connect the tablet to a network only after this.
-5. **4) Apps** (a browser and a launcher that run on Android 8), **5) Mods**.
-6. Set the DIP switch to **normal** (`On, Off, On, Off`) now, while the tablet runs. It is read only at the next start.
-   Then **6) Autostart** reaches the tablet's own fastboot: test in RAM first, then flash. No sudo needed.
-   (With the DIP still on download, step 6 flashes over U-Boot ums instead.)
-7. **s) Status / verify.** Close the case.
+2. **1) Read device.** Reads the tablet's own boot partition into `devices/<serial>/boot-original.img`.
+3. **2) Full backup** if you want one (directly after step 1).
+4. Disconnect 12V briefly (the tablet stays a USB disk until power is cut). **3) Boot to RAM.**
+5. **4) Updates > Disable all.** Connect the tablet to a network only after this.
+6. **5) Apps** (a browser and a launcher that run on Android 8), **6) Mods**.
+7. **7) Autostart**, then **3) Boot to RAM** again to test it if you like.
+8. Set the DIP switch to **normal** (`On, Off, On, Off`) now, while the tablet runs. It is read only at the next start.
+   Then **8) Permanently flash** reaches the tablet's own fastboot. No sudo needed.
+   (With the DIP still on download, step 8 flashes over U-Boot ums instead.)
+9. **s) Status / verify.** Close the case.
 
 While the DIP switch is on download, every reboot ends in download mode. The
 toolbox uses that to switch between its U-Boot variants. From ADB it reboots
@@ -54,14 +63,14 @@ fastboot, with the DIP on download the toolbox loads its fastboot U-Boot.
 
 ## Later changes without opening the case
 Once a tablet runs a boot image from this toolbox, the DIP switch can stay on
-normal. ADB works, and "6) Autostart" reaches the tablet's own U-Boot with
-`adb reboot bootloader`:
-- Test in RAM: `fastboot boot`
-- Flash permanently: `fastboot flash boot`, then the toolbox reboots and checks
+normal. ADB works, and "3) Boot to RAM" and "8) Permanently flash" reach the
+tablet's own U-Boot with `adb reboot bootloader`:
+- Boot to RAM: `fastboot boot`
+- Permanently flash: `fastboot flash boot`, then the toolbox reboots and checks
   that the autostart service is (or is not) defined. fastboot cannot read the
   partition back.
 
-Only "1) Backup / read device" needs the DIP on download (U-Boot ums).
+Only "1) Read device" and "2) Full backup" need the DIP on download (U-Boot ums).
 
 A brand-new tablet has no way into download mode without the DIP switch: the
 only button is the power key, U-Boot does not read it at boot, and holding it
@@ -91,7 +100,7 @@ built from it with these changes:
 - storage fix: `init.freescale.sd.rc` replaced by `init.freescale.emmc.rc`
 - touch rotation fix (see below), unless `TOUCH_ROTATION_FIX=0`
 - LED daemon service `toolbox_led` (see below), unless `LED_SERVICE=0`
-- autostart (step 6 only): service `toolbox_autostart` in `init.freescale.rc`, started on `sys.boot_completed=1`
+- autostart (if set in step 7): service `toolbox_autostart` in `init.freescale.rc`, started on `sys.boot_completed=1`
 
 **Storage fix.** U-Boot loaded over USB reports `androidboot.storage_type=sd`.
 Android then loads `init.freescale.sd.rc`, which points `/dev/block/by-name` at
@@ -131,8 +140,9 @@ drops root and there is no other way to run a command at boot without an app.
 | `toolbox.conf.example` | Optional settings; copy to `toolbox.conf` |
 | `tools/` | `bootimg.py` (unpack/pack Android boot images v0), `cpio_replace.py`, `cpio_add.py` |
 | `images/` | U-Boot files (see above) |
-| `apks/` | APKs offered by "4) Apps > Install" (including `room-screen-led.apk`) |
-| `devices/<serial>/` | Created per tablet: `boot-original.img`, `boot-read-*.img`, `build.prop`, `idc/`, `boot-adb.img`, `boot-autostart.img` |
+| `apks/` | APKs offered by "5) Apps > Install" (including `room-screen-led.apk`) |
+| `wallpapers/` | Images offered by "6) Mods > Wallpaper" (PNG, JPG, WebP; not in git) |
+| `devices/<serial>/` | Created per tablet: `boot-original.img`, `boot-read-*.img`, `build.prop`, `idc/`, `autostart.cmd`, `autostart.txt`, `boot-toolbox.img` |
 | `backups/` | Full eMMC backups: `<serial>-emmc-<date>.img` + `.sha256` |
 | `99-imx-condeco.rules` | udev rule for download mode and fastboot |
 
@@ -160,13 +170,24 @@ the serial console, read boot0 and create the two patched files from it.
 The Condeco build has no system navigation bar (`qemu.hw.mainkeys=0` has no
 effect). Instead, install an app that draws back/home/recents buttons and
 triggers them through an accessibility service, then enable it with
-"5) Mods > Navigation buttons". The toolbox lists every installed
+"6) Mods > Navigation buttons". The toolbox lists every installed
 accessibility service, adds the chosen one to `enabled_accessibility_services`
 and allows "display over other apps" for its package.
 
 Candidates (F-Droid, open source): VirtualSoftKeys (`tw.com.daxia.virtualsoftkeys`,
 a bar at the bottom), Assistive Menu Tool (`com.joaohouto.assistivemenutool`,
-a floating button). Put the APK into `apks/` and install it with "4) Apps".
+a floating button). Put the APK into `apks/` and install it with "5) Apps".
+
+## Wallpaper
+The shell has no `SET_WALLPAPER` permission, so "6) Mods > Wallpaper" needs the
+Room Screen LED app (`apks/room-screen-led.apk`). The toolbox copies the image to
+`/sdcard/Pictures/`, grants the app `READ_EXTERNAL_STORAGE` and asks its
+`WallpaperReceiver` to set it for the home and the lock screen; then it deletes
+the copy (Android keeps its own). The receiver accepts only senders with the
+`DUMP` permission (shell, system). The app scales the image to cover the screen
+(1280x800, an image of that size fits without cropping) and centres it on a black
+canvas of the size Android wants (at least 1280x1280); a plain image would be
+shown zoomed in. "Reset" returns to Android's default image wallpaper.
 
 ## Known limits
 - No system navigation bar on this build, see "Navigation buttons".

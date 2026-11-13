@@ -2,13 +2,16 @@
 # Copy to toolbox.conf next to condeco-toolbox.sh and change what you need.
 # Every line is optional; the values below are the defaults.
 
-# APKs offered by "4) Apps > Install"
+# APKs offered by "5) Apps > Install"
 #APK_DIR="$HERE/apks"
+
+# Images offered by "6) Mods > Wallpaper"
+#WALLPAPER_DIR="$HERE/wallpapers"
 
 # Per-device data: original boot image, built images, firmware info
 #DATA_DIR="$HERE/devices"
 
-# Full eMMC backups from "1) Backup / read device"
+# Full eMMC backups from "2) Full backup"
 #BACKUP_DIR="$HERE/backups"
 
 # ADB public key built into the boot images (created by adb on first start)
@@ -23,5 +26,5 @@
 # 1 = boot images start the Room Screen LED daemon (init service toolbox_led), 0 = off
 #LED_SERVICE=1
 
-# Packages shown and switched by "3) Updates"
+# Packages shown and switched by "4) Updates"
 #UPDATE_PKGS=(Condeco.Connectv2 com.condecosoftware.connectv2install com.fsl.android.ota)

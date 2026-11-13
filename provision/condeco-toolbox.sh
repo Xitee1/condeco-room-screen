@@ -34,6 +34,7 @@ UBOOT_FASTBOOT_IMG="$IMAGES/uboot-fastboot.imx"
 UBOOT_UMS_IMG="$IMAGES/uboot-ums.imx"
 
 APK_DIR="$HERE/apks"              # APKs offered by "Apps > Install"
+WALLPAPER_DIR="$HERE/wallpapers"  # images offered by "Mods > Wallpaper"
 DATA_DIR="$HERE/devices"          # per device: boot images, firmware info
 BACKUP_DIR="$HERE/backups"        # full eMMC backups
 ADB_PUBKEY="$HOME/.android/adbkey.pub"
@@ -63,7 +64,14 @@ say_warn() { printf '\033[1;33m[warn]\033[0m %s\n' "$*" >&2; }
 say_err()  { printf '\033[1;31m[error]\033[0m %s\n' "$*" >&2; }
 say_info() { printf '    %s\n' "$*" >&2; }
 
-ask() { local a; read -r -p "$1 " a; printf '%s' "$a"; }
+flush_input() {
+  # Drops keys pressed while the toolbox was busy (e.g. an accidental F12),
+  # so they do not end up in the next answer.
+  [[ -t 0 ]] || return 0
+  local junk
+  while read -r -t 0.05 -n 1024 junk; do :; done
+}
+ask() { local a; flush_input; read -r -p "$1 " a; printf '%s' "$a"; }
 confirm() { local a; a="$(ask "$1 [y/N]")"; [[ "$a" == "y" || "$a" == "Y" ]]; }
 
 choose() {
@@ -202,7 +210,7 @@ wait_boot_completed() {
   done
   say_warn "Android boot not completed in time"; return 1
 }
-require_adb() { A get-state 2>/dev/null | grep -q device || { say_err "ADB not detected. Run '2) Get ADB access' first."; return 1; }; }
+require_adb() { A get-state 2>/dev/null | grep -q device || { say_err "ADB not detected. Run '3) Boot to RAM' first (starts Android with ADB, writes nothing)."; return 1; }; }
 
 # ---- Download mode and U-Boot over USB ---------------------------------------
 enter_download_mode() {
@@ -235,12 +243,13 @@ reboot_to_bootloader() {
   # From ADB. DIP on normal: the tablet's own U-Boot starts fastboot.
   # DIP on download: the boot ROM starts download mode.
   # Prints: fastboot | download. Returns 1 if neither appears.
+  # Download mode is reported by enter_download_mode, which always comes next.
   say_info "Rebooting into the bootloader ..."
   A reboot bootloader >/dev/null 2>&1
   local i
   for i in $(seq 1 40); do
     FB getvar product >/dev/null 2>&1 && { say_ok "fastboot detected: $(fastboot_serial)"; echo fastboot; return 0; }
-    lsusb 2>/dev/null | grep -qi "$IMX_USB_ID" && { say_ok "Download mode detected ($IMX_USB_ID)"; echo download; return 0; }
+    lsusb 2>/dev/null | grep -qi "$IMX_USB_ID" && { echo download; return 0; }
     sleep 1
   done
   say_err "Bootloader not detected (neither fastboot nor download mode)"; return 1
@@ -274,6 +283,16 @@ enter_ums() {
 # ---- Per-device data -----------------------------------------------------------
 dev_dir() { printf '%s/%s' "$DATA_DIR" "$1"; }
 original_boot() { printf '%s/boot-original.img' "$(dev_dir "$1")"; }
+toolbox_image() { printf '%s/boot-toolbox.img' "$(dev_dir "$1")"; }
+# Autostart setting of a tablet, saved by '7) Autostart': the init service command
+# and a description. No files = no autostart.
+autostart_cmd_file()  { printf '%s/autostart.cmd' "$(dev_dir "$1")"; }
+autostart_desc_file() { printf '%s/autostart.txt' "$(dev_dir "$1")"; }
+saved_autostart_cmd() { local f; f="$(autostart_cmd_file "$1")"; [[ -f "$f" ]] && cat "$f"; return 0; }
+saved_autostart_desc() {
+  local f; f="$(autostart_desc_file "$1")"
+  if [[ -s "$f" ]]; then cat "$f"; else printf 'none (ADB only)'; fi
+}
 
 # ---- Boot image building -------------------------------------------------------
 ensure_adb_pubkey() {
@@ -433,9 +452,11 @@ EOF_LED
   say_ok "Image built: $out ($(short_sha "$out")...)"
 }
 
-# ---- 1) Backup / read device ---------------------------------------------------
-stage_backup() {
-  say_hdr "1) Backup / read device (U-Boot ums, read only)"
+# ---- 1) Read device -------------------------------------------------------------
+stage_read() {
+  # Reads what the toolbox needs: boot partition (basis of every boot image),
+  # firmware info and touch config.
+  say_hdr "1) Read device (U-Boot ums, read only)"
   local dev; dev="$(enter_ums)" || return 1
   check_not_mounted "$dev" || return 1
   local serial; serial="$(ums_serial "$dev")"
@@ -489,9 +510,21 @@ stage_backup() {
     fi
   fi
 
-  # full backup (optional)
+  say_info "The eMMC stays attached as a USB disk until the tablet loses power."
+  say_info "Next: '2) Full backup' (optional, no power cycle needed), or disconnect 12V and reconnect it (DIP stays on download), then '3) Boot to RAM'."
+}
+
+# ---- 2) Full backup -------------------------------------------------------------
+stage_full_backup() {
+  say_hdr "2) Full backup (U-Boot ums, read only, optional)"
+  local dev; dev="$(enter_ums)" || return 1
+  check_not_mounted "$dev" || return 1
+  local serial; serial="$(ums_serial "$dev")"
+  [[ -n "$serial" ]] || { say_err "Device serial not found on /dev/$dev"; return 1; }
+  local ts; ts="$(date +%Y%m%d-%H%M%S)"
   local bytes; bytes="$(disk_bytes "$dev")"
-  echo >&2
+  say_info "Device serial: $serial"
+  say_info "sudo is needed to read /dev/$dev."
   if confirm "Create a full eMMC backup ($bytes bytes, about $(( bytes / 3800000 / 60 )) minutes at 3.8 MB/s)?"; then
     mkdir -p "$BACKUP_DIR"
     local out="$BACKUP_DIR/$serial-emmc-$ts.img"
@@ -504,26 +537,28 @@ stage_backup() {
     say_info "Full backup skipped"
   fi
   say_info "The eMMC stays attached as a USB disk until the tablet loses power."
-  say_info "Next: disconnect 12V and reconnect it (DIP stays on download), then '2) Get ADB access'."
+  say_info "Next: disconnect 12V and reconnect it (DIP stays on download), then '3) Boot to RAM'."
 }
 
-# ---- 2) Get ADB access ---------------------------------------------------------
-stage_adb() {
-  say_hdr "2) Get ADB access (U-Boot fastboot, RAM boot, writes nothing)"
-  if [[ "$(detect_state)" == adb ]]; then say_ok "ADB detected: $(adb_serial)"; return 0; fi
+# ---- 3) Boot to RAM -------------------------------------------------------------
+stage_ram() {
+  # Boots the current boot image (the one '8) Permanently flash' would write) from RAM.
+  say_hdr "3) Boot to RAM (starts Android with ADB, writes nothing)"
+  if [[ "$(detect_state)" == adb ]]; then
+    say_ok "ADB detected: $(adb_serial)"
+    confirm "Restart from RAM with the current boot image?" || return 0
+  fi
   enter_fastboot || return 1
   local serial; serial="$(fastboot_serial)" || return 1
-  local orig; orig="$(original_boot "$serial")"
-  [[ -f "$orig" ]] || { say_err "File not found: $orig"; say_info "Run '1) Backup / read device' for this tablet first."; return 1; }
-  local img="$(dev_dir "$serial")/boot-adb.img"
-  build_boot_image "$orig" "$img" "" "$(idc_dir "$serial")" || return 1
+  build_toolbox_image "$serial" || return 1
+  local img; img="$(toolbox_image "$serial")"
   say_info "Booting $(basename "$img") from RAM ..."
   FB boot "$img" >/dev/null 2>&1 || { say_err "fastboot boot failed"; return 1; }
   wait_adb || return 1
   wait_boot_completed
 }
 
-# ---- 3) Updates ----------------------------------------------------------------
+# ---- 4) Updates ----------------------------------------------------------------
 pkg_state() {
   # $1 = package. Prints: enabled | disabled | missing
   A shell pm list packages 2>/dev/null | tr -d '\r' | grep -qx "package:$1" || { echo missing; return; }
@@ -548,7 +583,7 @@ set_updates() {
 menu_updates() {
   require_adb || return 1
   while true; do
-    say_hdr "3) Updates"
+    say_hdr "4) Updates"
     show_updates
     echo "  d) Disable all" >&2
     echo "  e) Enable all" >&2
@@ -562,7 +597,7 @@ menu_updates() {
   done
 }
 
-# ---- 4) Apps -------------------------------------------------------------------
+# ---- 5) Apps -------------------------------------------------------------------
 third_party_pkgs() { A shell pm list packages -3 2>/dev/null | tr -d '\r' | sed -n 's/^package://p' | sort; }
 apps_install() {
   local files=() f
@@ -594,7 +629,7 @@ apps_uninstall() {
 menu_apps() {
   require_adb || return 1
   while true; do
-    say_hdr "4) Apps"
+    say_hdr "5) Apps"
     echo "  i) Install" >&2
     echo "  u) Uninstall" >&2
     echo "  l) List installed apps (user apps)" >&2
@@ -609,7 +644,7 @@ menu_apps() {
   done
 }
 
-# ---- 5) Mods -------------------------------------------------------------------
+# ---- 6) Mods -------------------------------------------------------------------
 mods_orientation() {
   say_info "Current: user_rotation=$(A shell settings get system user_rotation | tr -d '\r'), accelerometer_rotation=$(A shell settings get system accelerometer_rotation | tr -d '\r')"
   local sel; sel="$(choose "Orientation?" \
@@ -637,7 +672,7 @@ current_home() {
 mods_launcher() {
   local acts; mapfile -t acts < <(home_activities)
   say_info "Current launcher: $(current_home)"
-  [[ ${#acts[@]} -gt 0 ]] || { say_warn "No launcher found. Install one with '4) Apps'."; return 1; }
+  [[ ${#acts[@]} -gt 0 ]] || { say_warn "No launcher found. Install one with '5) Apps'."; return 1; }
   local a; a="$(choose "Set which launcher?" "${acts[@]}")" || return 0
   local r; r="$(A shell cmd package set-home-activity "$a" 2>&1 | tr -d '\r')"
   if [[ "$r" == *uccess* ]]; then say_ok "Launcher set: $a"
@@ -661,11 +696,11 @@ full_component() {
 }
 mods_navigation() {
   say_info "Navigation buttons come from an app with an accessibility service (e.g. VirtualSoftKeys)."
-  say_info "Install it with '4) Apps' first. Enabled services:"
+  say_info "Install it with '5) Apps' first. Enabled services:"
   local e; e="$(enabled_accessibility)"
   if [[ -n "$e" ]]; then printf '%s\n' "$e" | sed 's/^/      /' >&2; else say_info "  (none)"; fi
   local svcs; mapfile -t svcs < <(accessibility_services)
-  [[ ${#svcs[@]} -gt 0 ]] || { say_warn "No accessibility service found. Install a navigation app with '4) Apps'."; return 1; }
+  [[ ${#svcs[@]} -gt 0 ]] || { say_warn "No accessibility service found. Install a navigation app with '5) Apps'."; return 1; }
   local sel; sel="$(choose "Which service?" "${svcs[@]}")" || return 0
   local comp; comp="$(full_component "$sel")"
   local pkg="${comp%%/*}"
@@ -707,19 +742,68 @@ mods_sendkey() {
   esac
   A shell input keyevent "$code" && say_ok "Key sent: $sel" || { say_err "Key not sent: $sel"; return 1; }
 }
+mods_wallpaper() {
+  # The shell may not set the wallpaper (no SET_WALLPAPER), so the Room Screen
+  # LED app does it: the image goes to /sdcard, the app's WallpaperReceiver sets it.
+  A shell pm path "$LED_PKG" 2>/dev/null | grep -q '^package:' \
+    || { say_err "Room Screen LED app not installed. Install room-screen-led.apk with '5) Apps' first."; return 1; }
+  local sel; sel="$(choose "Wallpaper:" "Set an image" "Reset to default")" || return 0
+  local res
+  if [[ "$sel" == "Reset to default" ]]; then
+    res="$(A shell am broadcast -n "$LED_PKG/.WallpaperReceiver" --ez reset true 2>&1 | tr -d '\r')"
+  else
+    local files=() f
+    shopt -s nullglob nocaseglob
+    for f in "$WALLPAPER_DIR"/*.{png,jpg,jpeg,webp}; do files+=("$(basename "$f")"); done
+    shopt -u nullglob nocaseglob
+    local src pick="Other file (enter path)"
+    if [[ ${#files[@]} -gt 0 ]]; then
+      files+=("Other file (enter path)")
+      pick="$(choose "Which image? ($WALLPAPER_DIR)" "${files[@]}")" || return 0
+    else
+      say_info "No images in $WALLPAPER_DIR"
+    fi
+    if [[ "$pick" == "Other file (enter path)" ]]; then
+      src="$(ask 'Image path (PNG, JPG or WebP):')"
+      # trim spaces and the quotes a file manager adds when a file is dropped in, expand ~
+      src="$(printf '%s' "$src" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e "s/^'\(.*\)'$/\1/" -e 's/^"\(.*\)"$/\1/')"
+      [[ "$src" == "~/"* ]] && src="$HOME/${src#\~/}"
+      [[ -n "$src" ]] || { say_info "Cancelled"; return 0; }
+    else
+      src="$WALLPAPER_DIR/$pick"
+    fi
+    [[ -f "$src" ]] || { say_err "File not found: $src"; return 1; }
+    local ext="${src##*.}"; ext="${ext,,}"
+    local dst="/sdcard/Pictures/roomscreen-wallpaper.$ext"
+    A shell mkdir -p /sdcard/Pictures >/dev/null 2>&1
+    A push "$src" "$dst" >/dev/null 2>&1 || { say_err "Wallpaper not set: copy to $dst failed"; return 1; }
+    A shell pm grant "$LED_PKG" android.permission.READ_EXTERNAL_STORAGE >/dev/null 2>&1
+    res="$(A shell am broadcast -n "$LED_PKG/.WallpaperReceiver" --es path "$dst" 2>&1 | tr -d '\r')"
+    A shell rm -f "$dst" >/dev/null 2>&1   # Android keeps its own copy
+  fi
+  # am prints e.g.: Broadcast completed: result=1, data="wallpaper set from ..."
+  local data; data="$(printf '%s' "$res" | sed -n 's/.*data="\(.*\)".*/\1/p')"
+  if printf '%s' "$res" | grep -q 'result=1'; then
+    say_ok "Wallpaper: $data"
+  else
+    say_err "Wallpaper not changed: ${data:-$(printf '%s' "$res" | tail -1)}"; return 1
+  fi
+}
 menu_mods() {
   require_adb || return 1
   while true; do
-    say_hdr "5) Mods"
+    say_hdr "6) Mods"
     echo "  o) Orientation" >&2
     echo "  l) Launcher" >&2
     echo "  n) Navigation buttons (accessibility app)" >&2
+    echo "  w) Wallpaper (set an image, reset; needs the Room Screen LED app)" >&2
     echo "  k) Send key (back, home, recents)" >&2
     echo "  b) Back" >&2
     case "$(ask 'Choice:')" in
       o) mods_orientation ;;
       l) mods_launcher ;;
       n) mods_navigation ;;
+      w) mods_wallpaper ;;
       k) mods_sendkey ;;
       b|"") return 0 ;;
       *) say_warn "Unknown choice" ;;
@@ -727,7 +811,7 @@ menu_mods() {
   done
 }
 
-# ---- 6) Autostart --------------------------------------------------------------
+# ---- 7) Autostart and 8) Permanently flash -----------------------------------
 launcher_activity() {
   # $1 = package. Prints its launcher activity.
   A shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$1" 2>/dev/null \
@@ -737,9 +821,14 @@ browser_pkgs() {
   A shell cmd package query-activities --brief -a android.intent.action.VIEW -c android.intent.category.BROWSABLE -d https://example.com 2>/dev/null \
     | tr -d '\r' | grep -E '^ +[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+$' | sed 's/^ *//; s|/.*||' | sort -u
 }
-autostart_command() {
-  # Asks for the autostart target. Prints the shell command for the init service.
-  local kind; kind="$(choose "Autostart what?" "An app" "A URL in a browser" "Nothing (boot image with ADB only)")" || return 1
+ask_autostart() {
+  # Asks for the autostart target. Sets AS_CMD (init service command, empty = none)
+  # and AS_DESC. Returns 1 on cancel.
+  AS_CMD=""; AS_DESC=""
+  local kind; kind="$(choose "Autostart what?" "An app" "A URL in a browser" "Nothing (ADB only)")" || return 1
+  if [[ "$kind" == "Nothing (ADB only)" ]]; then
+    AS_DESC="none (ADB only)"; return 0
+  fi
   local delay; delay="$(ask "Delay after boot in seconds [$AUTOSTART_DELAY]:")"
   [[ -n "$delay" ]] || delay="$AUTOSTART_DELAY"
   [[ "$delay" =~ ^[0-9]+$ ]] || { say_err "Delay is not a number: $delay"; return 1; }
@@ -751,20 +840,26 @@ autostart_command() {
       [[ "$p" == "Other package (enter name)" ]] && p="$(ask 'Package name:')"
       local act; act="$(launcher_activity "$p")"
       [[ -n "$act" ]] || { say_err "Launcher activity not found: $p"; return 1; }
-      say_info "Autostart: $act after ${delay}s"
-      printf "sleep %s; am start -n '%s'" "$delay" "$act" ;;
+      AS_DESC="app $act after ${delay}s"
+      AS_CMD="$(printf "sleep %s; am start -n '%s'" "$delay" "$act")" ;;
     "A URL in a browser")
       local url; url="$(ask 'URL (http:// or https://):')"
       [[ "$url" =~ ^https?://[^[:space:]\'\"\\\`$]+$ ]] || { say_err "URL not accepted (no spaces, quotes, backslashes, backticks or \$): $url"; return 1; }
       local br; mapfile -t br < <(browser_pkgs)
       br+=("System default")
       local b; b="$(choose "Which browser?" "${br[@]}")" || return 1
-      say_info "Autostart: $url in $b after ${delay}s"
-      if [[ "$b" == "System default" ]]; then printf "sleep %s; am start -a android.intent.action.VIEW -d '%s'" "$delay" "$url"
-      else printf "sleep %s; am start -a android.intent.action.VIEW -d '%s' -p '%s'" "$delay" "$url" "$b"; fi ;;
-    "Nothing (boot image with ADB only)")
-      printf '' ;;
+      AS_DESC="$url in $b after ${delay}s"
+      if [[ "$b" == "System default" ]]; then AS_CMD="$(printf "sleep %s; am start -a android.intent.action.VIEW -d '%s'" "$delay" "$url")"
+      else AS_CMD="$(printf "sleep %s; am start -a android.intent.action.VIEW -d '%s' -p '%s'" "$delay" "$url" "$b")"; fi ;;
   esac
+}
+build_toolbox_image() {
+  # $1 = serial. Builds the current boot image (ADB, touch fix, LED daemon, saved autostart).
+  local serial="$1" orig; orig="$(original_boot "$1")"
+  [[ -f "$orig" ]] || { say_err "File not found: $orig"; say_info "Run '1) Read device' for this tablet first."; return 1; }
+  ensure_idc_files "$serial" || say_warn "Touch config not found for $serial (run '1) Read device')"
+  say_info "Autostart: $(saved_autostart_desc "$serial")"
+  build_boot_image "$orig" "$(toolbox_image "$serial")" "$(saved_autostart_cmd "$serial")" "$(idc_dir "$serial")"
 }
 warn_no_backup() {
   local serial="$1"
@@ -834,9 +929,10 @@ flash_boot_ums() {
   sudo dd if="$img" of="/dev/$part" bs=4M conv=fsync status=progress || { say_err "Boot partition not written (dd)"; return 1; }
   say_info "Reading back ..."
   # Read back past the page cache into a file. No pipe into head: with pipefail
-  # the SIGPIPE of dd would count as a failure.
+  # the SIGPIPE of dd would count as a failure. This shell writes the file, not
+  # root: with fs.protected_regular=1 root may not open a user's file in /tmp.
   local rb; rb="$(mktemp)"
-  if ! sudo dd if="/dev/$part" of="$rb" bs=4M iflag=direct count=$(( (isize + 4194303) / 4194304 )) status=none; then
+  if ! sudo dd if="/dev/$part" bs=4M iflag=direct count=$(( (isize + 4194303) / 4194304 )) status=none > "$rb"; then
     say_err "Boot partition written, read back failed"; rm -f "$rb"; return 1
   fi
   if cmp -s -n "$isize" "$rb" "$img"; then
@@ -848,21 +944,32 @@ flash_boot_ums() {
   say_info "Now: disconnect 12V, DIP switch back to normal ($DIP_NORMAL), connect 12V. Then 's) Status / verify'."
 }
 menu_autostart() {
-  say_hdr "6) Autostart (boot image: ADB + optional autostart)"
+  say_hdr "7) Autostart (saves the setting, '8) Permanently flash' writes it)"
   require_adb || return 1
   local serial; serial="$(adb_serial)" || return 1
-  local orig; orig="$(original_boot "$serial")"
-  [[ -f "$orig" ]] || { say_err "File not found: $orig"; say_info "Run '1) Backup / read device' for this tablet first."; return 1; }
-  local cmd; cmd="$(autostart_command)" || return 1
-  local img="$(dev_dir "$serial")/boot-autostart.img"
-  ensure_idc_files "$serial" || say_warn "Touch config not found for $serial (run '1) Backup / read device')"
-  build_boot_image "$orig" "$img" "$cmd" "$(idc_dir "$serial")" || return 1
-  say_info "DIP on normal: fastboot of the tablet's own U-Boot. DIP on download: U-Boot ums (with read back)."
-  local sel; sel="$(choose "Next?" "Test in RAM (writes nothing)" "Flash permanently (writes the boot partition)")" || return 0
-  case "$sel" in
-    Test*)  enter_fastboot && FB boot "$img" >/dev/null 2>&1 && say_ok "RAM boot started: $(basename "$img")" && wait_adb && wait_boot_completed ;;
-    Flash*) flash_boot "$img" "$serial" "$cmd" ;;
+  say_info "Current autostart: $(saved_autostart_desc "$serial")"
+  ask_autostart || return 0
+  mkdir -p "$(dev_dir "$serial")"
+  printf '%s' "$AS_CMD" > "$(autostart_cmd_file "$serial")"
+  printf '%s' "$AS_DESC" > "$(autostart_desc_file "$serial")"
+  say_ok "Autostart saved: $AS_DESC"
+  say_info "Test it with '3) Boot to RAM' or write it with '8) Permanently flash'."
+}
+stage_flash() {
+  # Works from every state: ADB, fastboot, USB disk (ums), download mode.
+  # Without ADB or fastboot the serial comes from the USB disk.
+  say_hdr "8) Permanently flash (writes the boot image to the tablet)"
+  local st serial; st="$(detect_state)"
+  case "$st" in
+    adb)      serial="$(adb_serial)" || return 1 ;;
+    fastboot) serial="$(fastboot_serial)" || return 1 ;;
+    *)        local dev; dev="$(enter_ums)" || return 1
+              serial="$(ums_serial "$dev")"
+              [[ -n "$serial" ]] || { say_err "Device serial not found on /dev/$dev"; return 1; } ;;
   esac
+  build_toolbox_image "$serial" || return 1
+  say_info "DIP on normal: fastboot of the tablet's own U-Boot. DIP on download: U-Boot ums (with read back)."
+  flash_boot "$(toolbox_image "$serial")" "$serial" "$(saved_autostart_cmd "$serial")"
 }
 
 # ---- s) Status / verify ----------------------------------------------------------
@@ -913,22 +1020,27 @@ menu() {
     say_hdr "Condeco Toolbox${SER:+ (tablet $SER)}"
     cat >&2 <<'MENU'
   s) Status / verify
-  1) Backup / read device   U-Boot ums, read only
-  2) Get ADB access         U-Boot fastboot, RAM boot, writes nothing
-  3) Updates                show, disable, enable
-  4) Apps                   install, uninstall
-  5) Mods                   orientation, launcher, navigation buttons, send key
-  6) Autostart              build boot image, test in RAM or flash
+  1) Read device          U-Boot ums, read only
+  2) Full backup          U-Boot ums, read only, optional
+  3) Boot to RAM          starts Android with ADB, writes nothing
+  4) Updates              show, disable, enable
+  5) Apps                 install, uninstall
+  6) Mods                 orientation, launcher, navigation buttons, wallpaper, send key
+  7) Autostart *          app, URL in a browser, none
+  8) Permanently flash    writes the boot image to the tablet
   q) Quit
+  * requires permanent flash to take effect
 MENU
     case "$(ask 'Choice:')" in
       s) stage_status ;;
-      1) stage_backup ;;
-      2) stage_adb ;;
-      3) menu_updates ;;
-      4) menu_apps ;;
-      5) menu_mods ;;
-      6) menu_autostart ;;
+      1) stage_read ;;
+      2) stage_full_backup ;;
+      3) stage_ram ;;
+      4) menu_updates ;;
+      5) menu_apps ;;
+      6) menu_mods ;;
+      7) menu_autostart ;;
+      8) stage_flash ;;
       q) return 0 ;;
       *) say_warn "Unknown choice" ;;
     esac
@@ -937,7 +1049,7 @@ MENU
 usage() {
   cat >&2 <<'USAGE'
 Usage: condeco-toolbox.sh [--serial SERIAL] [COMMAND]
-Commands: status, backup, adb, updates, apps, mods, autostart, key back|home|recents
+Commands: status, read, backup, ram, updates, apps, mods, autostart, flash, key back|home|recents
 Without a command the interactive menu starts.
 USAGE
 }
@@ -951,12 +1063,14 @@ if [[ "${TOOLBOX_NO_MAIN:-0}" != "1" ]]; then
   case "${1:-}" in
     "")        menu ;;
     status)    stage_status ;;
-    backup)    stage_backup ;;
-    adb)       stage_adb ;;
+    read)      stage_read ;;
+    backup)    stage_full_backup ;;
+    ram)       stage_ram ;;
     updates)   menu_updates ;;
     apps)      menu_apps ;;
     mods)      menu_mods ;;
     autostart) menu_autostart ;;
+    flash)     stage_flash ;;
     key)       require_adb || exit 1
                case "${2:-}" in
                  back)    A shell input keyevent KEYCODE_BACK ;;
