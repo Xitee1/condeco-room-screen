@@ -64,6 +64,22 @@ itself stays awake.
 - No timeout: the display goes off only on command. After a restart of the daemon
   or the tablet the display is on.
 
+## Wallpaper
+The shell may not set the wallpaper (no `SET_WALLPAPER`), a normal app may. The
+app therefore has `WallpaperReceiver`, used by the Condeco Toolbox
+("6) Mods > Wallpaper"):
+```bash
+adb shell am broadcast -n org.roomscreen.led/.WallpaperReceiver --es path /sdcard/Pictures/image.png
+adb shell am broadcast -n org.roomscreen.led/.WallpaperReceiver --ez reset true
+```
+It sets the home and the lock screen wallpaper and answers with result code 1
+(done) or 2 (failed) and a message. The image is scaled to cover the screen and
+centred on a black canvas of the size Android wants: the launcher asks for
+1920x1280 and Android never goes below 1280x1280, so a plain image would be
+shown zoomed in. Only senders with the `DUMP` permission
+(shell, system) may call it. Reading from `/sdcard` needs
+`READ_EXTERNAL_STORAGE`, which the toolbox grants with `pm grant`.
+
 ## Local UI
 On/off switch, sliders for red, green, blue and brightness, eight quick colours,
 "Off", the last card and "Screen off". Fits the screen without scrolling (two columns in
@@ -148,5 +164,6 @@ or `adb install -r build/room-screen-led.apk`.
 | `src/org/roomscreen/led/LedState.java` | state, JSON, command merge |
 | `src/org/roomscreen/led/MainActivity.java`, `ApiClient.java` | UI, client for the local API |
 | `src/org/roomscreen/led/ScreenOffActivity.java` | black page in front of the dark screen |
+| `src/org/roomscreen/led/WallpaperReceiver.java` | sets the wallpaper for the toolbox |
 | `src/org/roomscreen/led/daemon/` | `Main`, `Led`, `Rfid` (card reader), `Screen` (display), `Store`, `HttpApi`, `Mqtt`, `Log` |
 | `build.sh` | build script |
