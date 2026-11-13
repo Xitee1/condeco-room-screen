@@ -12,7 +12,7 @@ import java.security.SecureRandom;
 import java.util.Properties;
 
 /**
- * Settings and LED state of the daemon, stored as properties files in a
+ * Settings, LED state and last card of the daemon, stored as properties files in a
  * folder the shell user may write: /data/local/tmp/roomscreen-led.
  */
 final class Store {
@@ -21,6 +21,7 @@ final class Store {
     private final File dir = new File(DIR);
     private final File configFile = new File(dir, "config.properties");
     private final File stateFile = new File(dir, "state.properties");
+    private final File cardFile = new File(dir, "card.properties");
     private final Properties config = new Properties();
 
     synchronized void load() {
@@ -87,6 +88,27 @@ final class Store {
         p.setProperty("rgb", LedState.hex(s.rgb));
         p.setProperty("brightness", Integer.toString(s.brightness));
         write(stateFile, p, "Room Screen LED state");
+    }
+
+    synchronized Rfid.Card loadCard() {
+        Properties p = new Properties();
+        read(cardFile, p);
+        String id = p.getProperty("id", "");
+        if (id.isEmpty()) {
+            return null;
+        }
+        try {
+            return new Rfid.Card(id, Long.parseLong(p.getProperty("time", "0")));
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    synchronized void saveCard(Rfid.Card c) {
+        Properties p = new Properties();
+        p.setProperty("id", c.id);
+        p.setProperty("time", Long.toString(c.time));
+        write(cardFile, p, "Room Screen last card");
     }
 
     static String newToken() {

@@ -2,7 +2,7 @@
 
 Tools and documentation to turn Condeco V2 meeting room screens (NXP i.MX6
 DualLite, Android 8.0, 8 GB eMMC, 1280x800) into general-purpose tablets, for
-example a Home Assistant dashboard with a controllable status LED.
+example a Home Assistant dashboard with a controllable status LED and a card reader.
 
 No soldering and no serial console needed: the DIP switch behind the cover puts
 the SoC into USB download mode, everything else runs over micro-USB.
@@ -11,7 +11,7 @@ the SoC into USB download mode, everything else runs over micro-USB.
 | Folder | Content |
 |---|---|
 | [`provision/`](provision/) | **Condeco Toolbox** (`condeco-toolbox.sh`): eMMC backup, ADB access, vendor updates off, apps, orientation and launcher, navigation buttons, autostart, touch rotation fix, LED daemon. See [`provision/README.md`](provision/README.md). |
-| [`led-app/`](led-app/) | **Room Screen LED**: app plus shell daemon for the RGB status LED, local UI, HTTP API with token, Home Assistant light over MQTT. See [`led-app/README.md`](led-app/README.md). |
+| [`led-app/`](led-app/) | **Room Screen LED**: app plus shell daemon for the RGB status LED and the card reader, local UI with settings and dark mode, HTTP API with token, Home Assistant light, card sensor and card type switches over MQTT. See [`led-app/README.md`](led-app/README.md). |
 | [`docs/`](docs/) | [`Stand.md`](docs/Stand.md): complete project log in German (hardware, serial console, U-Boot, eMMC backup, boot images, SELinux findings, every test). [`fastboot-uboot.md`](docs/fastboot-uboot.md): how the patched U-Boot files were made. [`logs/`](docs/logs/): serial console logs (stock boot, U-Boot session, USB-loaded U-Boot). |
 
 ## Quick start (new tablet)

@@ -1,9 +1,9 @@
 package org.roomscreen.led;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
+import android.content.SharedPreferences;
 import android.content.res.Configuration;
+import android.content.res.TypedArray;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -13,25 +13,30 @@ import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.CompoundButton;
 import android.widget.EditText;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.Switch;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import org.json.JSONObject;
 
+import java.text.SimpleDateFormat;
+import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * Local control. All changes go to the LED daemon on 127.0.0.1, the same API
- * Home Assistant uses. Fits the screen without scrolling: two columns in
- * landscape, stacked in portrait.
+ * Home Assistant uses. The main screen fits without scrolling: two columns in
+ * landscape, stacked in portrait. Settings open as a second screen.
  */
 public class MainActivity extends Activity {
 
@@ -42,6 +47,12 @@ public class MainActivity extends Activity {
             "Red", "Green", "Blue", "White", "Yellow", "Cyan", "Magenta", "Orange",
     };
     private static final int POLL_MS = 2000;
+    private static final String PREF_DARK = "dark_mode";
+    /** Card types of the reader, bit values of reader command M. */
+    private static final int[] CARD_TYPES = {0x04, 0x08, 0x02, 0x01};
+    private static final String[] CARD_TYPE_NAMES = {
+            "ISO 14443A (Mifare, DESFire, NTAG)", "ISO 15693", "HID iClass", "HID Prox 125 kHz",
+    };
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -54,6 +65,9 @@ public class MainActivity extends Activity {
     private SeekBar blue;
     private SeekBar brightness;
     private TextView status;
+    private TextView card;
+    private SharedPreferences prefs;
+    private boolean inSettings;
     private boolean updating;
     private boolean tracking;
     private boolean resumed;
@@ -70,8 +84,28 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        prefs = getSharedPreferences("ui", MODE_PRIVATE);
+        setTheme(prefs.getBoolean(PREF_DARK, false)
+                ? android.R.style.Theme_Material_NoActionBar
+                : android.R.style.Theme_Material_Light_NoActionBar);
         super.onCreate(savedInstanceState);
+        getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        showMain();
+    }
+
+    @Override
+    public void onBackPressed() {
+        if (inSettings) {
+            showMain();
+        } else {
+            super.onBackPressed();
+        }
+    }
+
+    private void showMain() {
+        inSettings = false;
         setContentView(buildUi());
+        refresh();
     }
 
     @Override
@@ -151,6 +185,12 @@ public class MainActivity extends Activity {
         green = slider(left, "Green");
         blue = slider(left, "Blue");
         brightness = slider(left, "Brightness");
+
+        card = new TextView(this);
+        card.setTextSize(16);
+        card.setPadding(0, dp(12), 0, 0);
+        card.setText("Last card: none");
+        left.addView(card);
 
         LinearLayout row = null;
         for (int i = 0; i < PRESETS.length; i++) {
@@ -251,7 +291,27 @@ public class MainActivity extends Activity {
     }
 
     private void showOffline(String why) {
-        status.setText("LED daemon not reachable on port " + ApiClient.PORT + " (" + why + ")");
+        if (status != null && !inSettings) {
+            status.setText("LED daemon not reachable on port " + ApiClient.PORT + " (" + why + ")");
+        }
+    }
+
+    private void showCard(JSONObject c) {
+        if (card == null || inSettings) {
+            return;
+        }
+        card.setText(c.isNull("id") ? "Last card: none"
+                : "Last card: " + c.optString("id") + "   " + shortTime(c.optString("time")));
+    }
+
+    /** "2026-11-13T22:50:09+01:00" -> "13.11. 22:50:09". */
+    private static String shortTime(String iso) {
+        try {
+            SimpleDateFormat in = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US);
+            return new SimpleDateFormat("dd.MM. HH:mm:ss", Locale.US).format(in.parse(iso));
+        } catch (Exception e) {
+            return iso;
+        }
     }
 
     // ---- daemon calls -------------------------------------------------------
@@ -276,11 +336,21 @@ public class MainActivity extends Activity {
     }
 
     private void refresh() {
+        if (inSettings) {
+            return;
+        }
         io.execute(new Runnable() {
             @Override
             public void run() {
                 try {
                     deliver(ApiClient.get("led"));
+                    final JSONObject c = ApiClient.get("card");
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            showCard(c);
+                        }
+                    });
                 } catch (Exception e) {
                     offline(e);
                 }
@@ -294,7 +364,9 @@ public class MainActivity extends Activity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                show(s, err);
+                if (!inSettings) {
+                    show(s, err);
+                }
             }
         });
     }
@@ -319,7 +391,8 @@ public class MainActivity extends Activity {
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            settingsDialog(cfg);
+                            inSettings = true;
+                            setContentView(buildSettings(cfg));
                         }
                     });
                 } catch (Exception e) {
@@ -329,76 +402,240 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void settingsDialog(JSONObject cfg) {
-        int pad = dp(20);
-        LinearLayout form = new LinearLayout(this);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(pad, pad / 2, pad, 0);
+    private View buildSettings(final JSONObject cfg) {
+        boolean landscape = getResources().getConfiguration().orientation == Configuration.ORIENTATION_LANDSCAPE;
+        int pad = dp(16);
 
+        LinearLayout page = new LinearLayout(this);
+        page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(pad, pad / 2, pad, pad / 2);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = new Button(this);
+        back.setText("Back");
+        head.addView(back);
+        TextView title = new TextView(this);
+        title.setText("Settings");
+        title.setTextSize(24);
+        title.setPadding(dp(16), 0, 0, 0);
+        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button save = new Button(this);
+        save.setText("Save");
+        head.addView(save);
+        page.addView(head);
+
+        LinearLayout columns = new LinearLayout(this);
+        columns.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout right = new LinearLayout(this);
+        right.setOrientation(LinearLayout.VERTICAL);
+        right.setPadding(landscape ? dp(32) : 0, 0, 0, 0);
+        columns.addView(left, landscape
+                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        columns.addView(right, landscape
+                ? new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                : new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(columns);
+        page.addView(scroll, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        // Left: appearance and Home Assistant
+        section(left, "Appearance");
+        final Switch dark = new Switch(this);
+        dark.setText("Dark mode");
+        dark.setTextSize(16);
+        dark.setChecked(prefs.getBoolean(PREF_DARK, false));
+        left.addView(dark);
+
+        section(left, "Home Assistant (MQTT)");
         JSONObject mq = cfg.optJSONObject("mqtt");
-        TextView info = new TextView(this);
-        info.setTextIsSelectable(true);
-        info.setText("HTTP API: port " + cfg.optInt("http_port") + ", token " + cfg.optString("api_token")
-                + "\nMQTT topic: " + cfg.optString("mqtt_base_topic")
-                + "\nMQTT status: " + (mq == null ? "?" : mq.optBoolean("connected") ? "connected"
+        note(left, "Status: " + (mq == null ? "unknown" : mq.optBoolean("connected") ? "connected"
                 : mq.isNull("error") ? "not connected" : "not connected (" + mq.optString("error") + ")"));
-        form.addView(info);
-
-        final CheckBox enabled = new CheckBox(this);
+        final Switch enabled = new Switch(this);
         enabled.setText("MQTT enabled");
+        enabled.setTextSize(16);
         enabled.setChecked(cfg.optBoolean("mqtt_enabled"));
-        form.addView(enabled);
-        final EditText host = field(form, "MQTT host", cfg.optString("mqtt_host"), InputType.TYPE_CLASS_TEXT);
-        final EditText port = field(form, "MQTT port", Integer.toString(cfg.optInt("mqtt_port", 1883)), InputType.TYPE_CLASS_NUMBER);
-        final EditText user = field(form, "MQTT user", cfg.optString("mqtt_user"), InputType.TYPE_CLASS_TEXT);
-        final EditText password = field(form, "MQTT password", cfg.optString("mqtt_password"),
+        left.addView(enabled);
+        final EditText host = field(left, "Host", cfg.optString("mqtt_host"), InputType.TYPE_CLASS_TEXT);
+        final EditText port = field(left, "Port", Integer.toString(cfg.optInt("mqtt_port", 1883)),
+                InputType.TYPE_CLASS_NUMBER);
+        final EditText user = field(left, "User", cfg.optString("mqtt_user"), InputType.TYPE_CLASS_TEXT);
+        final EditText password = field(left, "Password", cfg.optString("mqtt_password"),
                 InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        final CheckBox newToken = new CheckBox(this);
-        newToken.setText("Create a new API token");
-        form.addView(newToken);
+        final EditText prefix = field(left, "Discovery prefix", cfg.optString("mqtt_discovery_prefix"),
+                InputType.TYPE_CLASS_TEXT);
+        note(left, "Topics: " + cfg.optString("mqtt_base_topic") + "/...");
 
-        new AlertDialog.Builder(this)
-                .setTitle("Settings")
-                .setView(form)
-                .setNegativeButton("Cancel", null)
-                .setPositiveButton("Save", new DialogInterface.OnClickListener() {
+        // Right: card reader, HTTP API, about
+        section(right, "Card reader");
+        JSONObject reader = cfg.optJSONObject("card_reader");
+        final int types = reader == null || reader.isNull("card_types") ? -1 : reader.optInt("card_types");
+        String readerError = reader == null || reader.isNull("error") ? null : reader.optString("error");
+        note(right, readerError != null ? "Status: error (" + readerError + ")"
+                : types < 0 ? "Status: card types not reported" : "Status: ready");
+        final CheckBox[] typeBoxes = new CheckBox[CARD_TYPES.length];
+        for (int i = 0; i < CARD_TYPES.length; i++) {
+            CheckBox b = new CheckBox(this);
+            b.setText(CARD_TYPE_NAMES[i]);
+            b.setTextSize(16);
+            b.setChecked(types >= 0 && (types & CARD_TYPES[i]) != 0);
+            b.setEnabled(types >= 0);
+            right.addView(b);
+            typeBoxes[i] = b;
+        }
+        note(right, "Enable only the card types you use. With all types enabled the reader detects phones but no cards."
+                + " Hold cards on the screen just above the blue LED.");
+
+        section(right, "HTTP API");
+        note(right, "Port " + cfg.optInt("http_port") + ", from other devices with this token:");
+        final TextView token = new TextView(this);
+        token.setText(cfg.optString("api_token"));
+        token.setTextSize(16);
+        token.setTextIsSelectable(true);
+        right.addView(token);
+        Button newToken = new Button(this);
+        newToken.setText("Create new token");
+        right.addView(newToken, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        section(right, "About");
+        note(right, "Room Screen LED " + cfg.optString("version") + ", device " + cfg.optString("serial"));
+
+        back.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                showMain();
+            }
+        });
+        newToken.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                post(json("new_token", true), new Done() {
                     @Override
-                    public void onClick(DialogInterface d, int which) {
-                        final JSONObject c = new JSONObject();
-                        try {
-                            c.put("mqtt_enabled", enabled.isChecked());
-                            c.put("mqtt_host", host.getText().toString());
-                            c.put("mqtt_port", Integer.parseInt(port.getText().toString().trim()));
-                            c.put("mqtt_user", user.getText().toString());
-                            c.put("mqtt_password", password.getText().toString());
-                            c.put("new_token", newToken.isChecked());
-                        } catch (Exception e) {
-                            status.setText("Settings not saved: " + e.getMessage());
-                            return;
-                        }
-                        io.execute(new Runnable() {
-                            @Override
-                            public void run() {
-                                try {
-                                    ApiClient.post("config", c);
-                                } catch (Exception e) {
-                                    offline(e);
-                                }
-                            }
-                        });
+                    public void ok(JSONObject result) {
+                        token.setText(result.optString("api_token"));
+                        toast("New token created");
                     }
-                })
-                .show();
+                });
+            }
+        });
+        save.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                final JSONObject c = new JSONObject();
+                try {
+                    c.put("mqtt_enabled", enabled.isChecked());
+                    c.put("mqtt_host", host.getText().toString());
+                    c.put("mqtt_port", Integer.parseInt(port.getText().toString().trim()));
+                    c.put("mqtt_user", user.getText().toString());
+                    c.put("mqtt_password", password.getText().toString());
+                    c.put("mqtt_discovery_prefix", prefix.getText().toString());
+                    if (types >= 0) {
+                        int wanted = 0;
+                        for (int i = 0; i < CARD_TYPES.length; i++) {
+                            if (typeBoxes[i].isChecked()) {
+                                wanted |= CARD_TYPES[i];
+                            }
+                        }
+                        c.put("card_types", wanted);
+                    }
+                } catch (Exception e) {
+                    toast("Settings not saved: " + e.getMessage());
+                    return;
+                }
+                final boolean darkChanged = dark.isChecked() != prefs.getBoolean(PREF_DARK, false);
+                prefs.edit().putBoolean(PREF_DARK, dark.isChecked()).apply();
+                post(c, new Done() {
+                    @Override
+                    public void ok(JSONObject result) {
+                        toast("Settings saved");
+                        if (darkChanged) {
+                            recreate();
+                        } else {
+                            showMain();
+                        }
+                    }
+                });
+            }
+        });
+        return page;
     }
 
-    private EditText field(LinearLayout form, String hint, String value, int type) {
+    private interface Done {
+        void ok(JSONObject result);
+    }
+
+    /** Posts settings to the daemon and calls back on the UI thread. */
+    private void post(final JSONObject body, final Done done) {
+        io.execute(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    final JSONObject r = ApiClient.post("config", body);
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            done.ok(r);
+                        }
+                    });
+                } catch (final Exception e) {
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("Settings not saved: " + e.getMessage());
+                        }
+                    });
+                }
+            }
+        });
+    }
+
+    private void section(LinearLayout parent, String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(18);
+        t.setTypeface(t.getTypeface(), android.graphics.Typeface.BOLD);
+        t.setTextColor(accent());
+        t.setPadding(0, dp(16), 0, dp(4));
+        parent.addView(t);
+    }
+
+    private void note(LinearLayout parent, String text) {
+        TextView t = new TextView(this);
+        t.setText(text);
+        t.setTextSize(14);
+        t.setPadding(0, dp(2), 0, dp(4));
+        parent.addView(t);
+    }
+
+    private EditText field(LinearLayout parent, String label, String value, int type) {
+        LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView l = new TextView(this);
+        l.setText(label);
+        l.setTextSize(16);
+        row.addView(l, new LinearLayout.LayoutParams(dp(150), ViewGroup.LayoutParams.WRAP_CONTENT));
         EditText e = new EditText(this);
-        e.setHint(hint);
         e.setText(value);
-        e.setInputType(type);
         e.setSingleLine(true);
-        form.addView(e);
+        e.setInputType(type);   // after setSingleLine, which would undo the password masking
+        row.addView(e, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        parent.addView(row);
         return e;
+    }
+
+    private int accent() {
+        TypedArray a = obtainStyledAttributes(new int[]{android.R.attr.colorAccent});
+        int c = a.getColor(0, Color.GRAY);
+        a.recycle();
+        return c;
+    }
+
+    private void toast(String msg) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
     }
 
     private static JSONObject json(String key, Object value) {
