@@ -32,10 +32,33 @@ addresses (`<tablet-ip>`, `<broker-ip>`, …) and the dashboard URL (`ha.example
 ## Third-party files
 | File | Origin | License |
 |---|---|---|
-| `provision/images/uboot.imx` | stock U-Boot 2017.03 read from boot0 of a Condeco V2 (NXP `uboot-imx`) | GPL-2.0 |
+| `provision/images/uboot.imx` | stock U-Boot 2017.03 read from boot0 of a Condeco V2 (Condeco build based on NXP `uboot-imx`, see below) | GPL-2.0 |
 | `provision/images/uboot-ums.imx`, `uboot-fastboot.imx` | the same with a 12-byte patch of the default boot command | GPL-2.0 |
 | `provision/apks/lawnchair.apk` | Lawnchair 1.2.0.1884 | GPL-3.0 |
 | `provision/apks/virtualsoftkeys.apk` | VirtualSoftKeys 0.2.0.180212.1, F-Droid | Apache-2.0 |
 
-U-Boot is GPL-2.0. Before this repository is ever made public, link the
-corresponding source (NXP `uboot-imx`, Android O 8.0 BSP) to meet the license.
+### U-Boot source
+The U-Boot files are GPL-2.0. Their exact source is **not public**:
+
+- The binary reports `U-Boot 2017.03-00007-g04277f4`: tag `v2017.03` plus 7
+  commits, head commit `04277f4`. That commit exists neither in
+  [`nxp-imx/uboot-imx`](https://github.com/nxp-imx/uboot-imx) nor in
+  [`u-boot/u-boot`](https://github.com/u-boot/u-boot).
+- The binary contains Condeco's own debug output ("my mac yo",
+  "turn off the high brightness LED's", "probe was sucessful"), so Condeco
+  changed the code. Only Condeco/Eptura has those changes.
+- The public base is NXP `uboot-imx`, tag `o8.0.0_1.0.0-ga`
+  (branch `imx_v2017.03_4.9.11_1.0.0_ga`). It lacks Condeco's 7 commits and is
+  therefore not the corresponding source of these files.
+- Our own change is the 12-byte patch of the default boot command, documented in
+  [`docs/fastboot-uboot.md`](docs/fastboot-uboot.md).
+
+While this repository is private nothing is distributed. Before it is made
+public, one of these is needed:
+1. Get the corresponding source from Condeco/Eptura (GPL-2.0 obliges whoever
+   ships the binary on devices to provide it on request) and add it or link it.
+2. Build an own U-Boot from the public NXP base with the RAM setup (DCD) taken
+   from the stock binary (variant C in `docs/fastboot-uboot.md`) and ship that
+   with its source instead of the Condeco binary.
+3. Remove the U-Boot files and let users read boot0 of their own tablet
+   (needs a serial console once, see `docs/Stand.md`).
