@@ -24,6 +24,10 @@ import java.util.concurrent.Executors;
  *   GET  /api/led      current state
  *   POST /api/led      change state, body e.g. {"rgb":"FF8000","brightness":128} or {"on":false}
  *   GET  /api/card     last card read by the card reader
+ *   GET  /api/screen   display state {"on":true}
+ *   POST /api/screen   switch the display, body {"on":false} or {"on":true}; {"wake_on_touch":false}
+ *                      stops touches on the dark screen from switching it on; {"touch":true}
+ *                      is a touch on the dark screen (sent by the app's black page)
  *   GET  /api/status   daemon, LED service, card reader and MQTT status
  *   GET  /api/config   settings (only from this device)
  *   POST /api/config   change settings (only from this device)
@@ -36,15 +40,18 @@ final class HttpApi {
 
     private final Led led;
     private final Rfid rfid;
+    private final Screen screen;
     private final Store store;
     private final Mqtt mqtt;
     private final String serial;
     private final ServerSocket server;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
 
-    HttpApi(Led led, Rfid rfid, Store store, Mqtt mqtt, String serial, int port) throws IOException {
+    HttpApi(Led led, Rfid rfid, Screen screen, Store store, Mqtt mqtt, String serial, int port)
+            throws IOException {
         this.led = led;
         this.rfid = rfid;
+        this.screen = screen;
         this.store = store;
         this.mqtt = mqtt;
         this.serial = serial;
@@ -146,6 +153,24 @@ final class HttpApi {
             } else {
                 respond(s, 405, error("Method not allowed"));
             }
+        } else if (path.equals("/api/screen")) {
+            if (method.equals("GET")) {
+                respond(s, 200, screenJson());
+            } else if (method.equals("POST")) {
+                JSONObject cmd = new JSONObject(body.trim().isEmpty() ? "{}" : body);
+                boolean ok = true;
+                if (cmd.has("wake_on_touch")) {
+                    screen.setWakeOnTouch(cmd.getBoolean("wake_on_touch"));
+                }
+                if (cmd.optBoolean("touch", false)) {
+                    screen.touch();
+                } else if (cmd.has("on")) {
+                    ok = screen.set(cmd.getBoolean("on"));
+                }
+                respond(s, ok ? 200 : 500, screenJson());
+            } else {
+                respond(s, 405, error("Method not allowed"));
+            }
         } else if (path.equals("/api/card") && method.equals("GET")) {
             respond(s, 200, Mqtt.cardJson(rfid.last()));
         } else if (path.equals("/api/status") && method.equals("GET")) {
@@ -194,6 +219,16 @@ final class HttpApi {
         o.put("led_error", err == null ? JSONObject.NULL : err);
         o.put("mqtt", mqtt.statusJson());
         o.put("card_reader", readerJson());
+        o.put("screen", screenJson());
+        return o;
+    }
+
+    private JSONObject screenJson() throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("on", screen.isOn());
+        o.put("wake_on_touch", screen.wakeOnTouch());
+        String err = screen.lastError();
+        o.put("error", err == null ? JSONObject.NULL : err);
         return o;
     }
 
@@ -220,6 +255,7 @@ final class HttpApi {
         o.put("mqtt_base_topic", mqtt.baseTopic());
         o.put("mqtt", mqtt.statusJson());
         o.put("card_reader", readerJson());
+        o.put("screen", screenJson());
         o.put("version", Main.VERSION);
         o.put("serial", serial);
         return o;
