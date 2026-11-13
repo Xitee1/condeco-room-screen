@@ -1,0 +1,5 @@
+# Condeco i.MX6 Provisionierung - USB-Zugriff ohne root (Gruppe uucp)
+# 15a2 = NXP/Freescale i.MX Serial Download Protocol (Download-Modus)
+# 18d1 = Google (fastboot/adb-Gadget, wie vom U-Boot/Android genutzt)
+SUBSYSTEM=="usb", ATTR{idVendor}=="15a2", MODE="0660", GROUP="uucp"
+SUBSYSTEM=="usb", ATTR{idVendor}=="18d1", MODE="0660", GROUP="uucp"
