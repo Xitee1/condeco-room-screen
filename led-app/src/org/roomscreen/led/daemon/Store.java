@@ -37,6 +37,7 @@ final class Store {
         changed |= defaults("mqtt.user", "");
         changed |= defaults("mqtt.password", "");
         changed |= defaults("mqtt.discovery_prefix", "homeassistant");
+        changed |= defaults("screen.wake_on_touch", "true");
         if (config.getProperty("api.token", "").isEmpty()) {
             config.setProperty("api.token", newToken());
             changed = true;

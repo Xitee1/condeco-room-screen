@@ -1,8 +1,9 @@
 # Room Screen LED
 
-Controls the RGB status LED of a Condeco V2 room screen and reports the cards read
-by its card reader: locally on the tablet, over an HTTP API and over MQTT as a
-Home Assistant light, a card sensor and switches for the card types.
+Controls the RGB status LED of a Condeco V2 room screen, reports the cards read
+by its card reader and switches the display off and on: locally on the tablet,
+over an HTTP API and over MQTT as Home Assistant entities (light, card sensor,
+switches for the screen, "wake screen on touch" and the card types).
 
 ## Why there is a daemon
 The firmware drives the LED through its own binder service `conrgbledsys`
@@ -12,7 +13,7 @@ normal app gets `avc: denied { find } … untrusted_app … conble_service`.
 
 So the APK contains two parts:
 - **Daemon** (`org.roomscreen.led.daemon.Main`): runs as the shell user via
-  `app_process`, switches the LED, reads the card reader, serves the HTTP API and
+  `app_process`, switches the LED and the display, reads the card reader, serves the HTTP API and
   the MQTT bridge, keeps settings, LED state and the last card in
   `/data/local/tmp/roomscreen-led/`, restores the last state at start.
 - **App** (`MainActivity`): the local UI. It talks to the daemon on
@@ -45,14 +46,33 @@ as one).
 - Only one process should read the queue. The preinstalled Condeco test app and the
   Condeco app also read it while they run.
 
+## Screen off
+The firmware never lets Android go to sleep: in
+`PowerManagerService.goToSleepNoUpdateLocked` the boot check is inverted, so the
+power key, `KEYCODE_SLEEP` and the screen timeout do nothing once the tablet has
+booted. The backlight in sysfs is closed to the shell, but the shell holds
+`ACCESS_SURFACE_FLINGER`. The daemon therefore switches the display through
+SurfaceFlinger (`SurfaceControl.setDisplayPowerMode`, 0 = off, 2 = on). Android
+itself stays awake.
+
+- Before switching off, the daemon opens the black page `ScreenOffActivity`. A
+  touch on the dark screen lands on this page, not on the app behind it. The page
+  asks the daemon to switch the display on and closes.
+- **Wake screen on touch** (default on): when switched off, touching the dark
+  screen does nothing; only Home Assistant or the HTTP API switch the display on.
+  Stored in `config.properties` (`screen.wake_on_touch`).
+- No timeout: the display goes off only on command. After a restart of the daemon
+  or the tablet the display is on.
+
 ## Local UI
 On/off switch, sliders for red, green, blue and brightness, eight quick colours,
-"Off" and the last card. Fits the screen without scrolling (two columns in
+"Off", the last card and "Screen off". Fits the screen without scrolling (two columns in
 landscape, stacked in portrait). Changes from Home Assistant show up within
 2 seconds.
 
 "Settings" opens a second screen:
 - Appearance: dark mode (stored in the app).
+- Screen: wake screen on touch.
 - Home Assistant (MQTT): status, on/off, host, port, user, password, discovery prefix.
 - Card reader: status and the card types.
 - HTTP API: port, token, "Create new token".
@@ -63,8 +83,10 @@ landscape, stacked in portrait). Changes from Home Assistant show up within
 |---|---|
 | `GET /api/led` | current state |
 | `POST /api/led` | change state, JSON body, all keys optional: `on`, `rgb` (`"RRGGBB"`), `r`, `g`, `b`, `brightness` (0-255). A colour or brightness without `on` switches the LED on. |
+| `GET /api/screen` | `{"on":true,"wake_on_touch":true,"error":null}` |
+| `POST /api/screen` | `{"on":false}` / `{"on":true}` switches the display, `{"wake_on_touch":false}` switches "wake screen on touch" off |
 | `GET /api/card` | last card: `{"id":"A1B2C3D4","time":"2026-11-13T22:50:09+01:00"}` (`null` values if none yet) |
-| `GET /api/status` | version, serial, LED service error, MQTT status, card reader (`card_types`, error, last card) |
+| `GET /api/status` | version, serial, LED service error, MQTT status, card reader (`card_types`, error, last card), screen |
 | `GET /api/config`, `POST /api/config` | settings, only from the tablet itself. Keys: `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_password`, `mqtt_discovery_prefix`, `new_token` (true), `card_types` (bit mask, see above) |
 
 Authentication: requests from other hosts need the API token, as header
@@ -97,9 +119,13 @@ and announces itself with MQTT discovery:
 | `roomscreen/<serial>/card/state` | last card `{"id":"A1B2C3D4","time":"2026-11-13T22:50:09+01:00"}` (retained) |
 | `roomscreen/<serial>/card_types/state` | `{"iso14443a":"ON","iso15693":"OFF","iclass":"OFF","hid":"OFF"}` (retained) |
 | `roomscreen/<serial>/card_types/<type>/set` | `ON` / `OFF` |
+| `homeassistant/switch/roomscreen_<serial>/screen/config`, `…/screen_wake_on_touch/config` | discovery of the switches "Screen" and "Wake screen on touch" (retained) |
+| `roomscreen/<serial>/screen/state`, `roomscreen/<serial>/screen/set` | `ON` / `OFF` |
+| `roomscreen/<serial>/screen_wake_on_touch/state`, `roomscreen/<serial>/screen_wake_on_touch/set` | `ON` / `OFF` |
 
 Home Assistant shows the device "Room Screen <serial>" with the light "Status LED",
-the sensor "Last card" and the configuration switches "Card type …". The sensor's
+the sensor "Last card", the switches "Screen" and "Wake screen on touch" and the
+configuration switches "Card type …". The sensor's
 state is the card ID, the attribute `time` the time of the presentation. Because
 `time` changes with every presentation, a state trigger without `to:` also fires
 when the same card is presented again.
@@ -121,5 +147,6 @@ or `adb install -r build/room-screen-led.apk`.
 | `src/org/roomscreen/led/LedController.java` | binder call to `conrgbledsys` |
 | `src/org/roomscreen/led/LedState.java` | state, JSON, command merge |
 | `src/org/roomscreen/led/MainActivity.java`, `ApiClient.java` | UI, client for the local API |
-| `src/org/roomscreen/led/daemon/` | `Main`, `Led`, `Rfid` (card reader), `Store`, `HttpApi`, `Mqtt`, `Log` |
+| `src/org/roomscreen/led/ScreenOffActivity.java` | black page in front of the dark screen |
+| `src/org/roomscreen/led/daemon/` | `Main`, `Led`, `Rfid` (card reader), `Screen` (display), `Store`, `HttpApi`, `Mqtt`, `Log` |
 | `build.sh` | build script |

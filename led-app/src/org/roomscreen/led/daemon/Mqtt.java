@@ -27,12 +27,19 @@ import java.nio.charset.StandardCharsets;
  *   <prefix>/switch/roomscreen_<serial>/card_<type>/config   discovery of one switch per card type (retained)
  *   roomscreen/<serial>/card_types/state             {"iso14443a":"ON","iso15693":"OFF","iclass":"OFF","hid":"OFF"} (retained)
  *   roomscreen/<serial>/card_types/<type>/set        ON / OFF from Home Assistant
+ *   <prefix>/switch/roomscreen_<serial>/screen/config  discovery of the display switch (retained)
+ *   roomscreen/<serial>/screen/state                 ON / OFF (retained)
+ *   roomscreen/<serial>/screen/set                   ON / OFF from Home Assistant
+ *   <prefix>/switch/roomscreen_<serial>/screen_wake_on_touch/config  discovery of the "wake screen on touch" switch (retained)
+ *   roomscreen/<serial>/screen_wake_on_touch/state   ON / OFF (retained)
+ *   roomscreen/<serial>/screen_wake_on_touch/set     ON / OFF from Home Assistant
  */
-final class Mqtt implements Led.Listener, Rfid.Listener {
+final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
     private static final int KEEP_ALIVE = 60;
 
     private final Led led;
     private final Rfid rfid;
+    private final Screen screen;
     private final Store store;
     private final String serial;
     private final Object writeLock = new Object();
@@ -50,9 +57,10 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
     private volatile boolean connected;
     private volatile String lastError;
 
-    Mqtt(Led led, Rfid rfid, Store store, String serial) {
+    Mqtt(Led led, Rfid rfid, Screen screen, Store store, String serial) {
         this.led = led;
         this.rfid = rfid;
+        this.screen = screen;
         this.store = store;
         this.serial = serial;
     }
@@ -71,6 +79,22 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
 
     private String cardTopic() {
         return baseTopic() + "/card/state";
+    }
+
+    private String screenTopic() {
+        return baseTopic() + "/screen/state";
+    }
+
+    private String screenCommandTopic() {
+        return baseTopic() + "/screen/set";
+    }
+
+    private String wakeTopic() {
+        return baseTopic() + "/screen_wake_on_touch/state";
+    }
+
+    private String wakeCommandTopic() {
+        return baseTopic() + "/screen_wake_on_touch/set";
     }
 
     private String typesTopic() {
@@ -180,6 +204,8 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
         send(subscribePacket(1, commandTopic()));
         send(subscribePacket(2, discoveryPrefix() + "/status"));
         send(subscribePacket(3, baseTopic() + "/card_types/+/set"));
+        send(subscribePacket(4, screenCommandTopic()));
+        send(subscribePacket(5, wakeCommandTopic()));
         announce();
 
         final Socket current = s;
@@ -228,6 +254,18 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
                 led.apply(fromHomeAssistant(led.state(), new JSONObject(payload)));
             } else if (topic.equals(discoveryPrefix() + "/status") && payload.equals("online")) {
                 announce();
+            } else if (topic.equals(wakeCommandTopic())) {
+                screen.setWakeOnTouch("ON".equalsIgnoreCase(payload.trim()));
+            } else if (topic.equals(screenCommandTopic())) {
+                final boolean wanted = "ON".equalsIgnoreCase(payload.trim());
+                Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        screen.set(wanted);
+                    }
+                }, "mqtt-screen");
+                t.setDaemon(true);
+                t.start();
             } else {
                 for (int i = 0; i < TYPE_KEYS.length; i++) {
                     if (topic.equals(typeCommandTopic(TYPE_KEYS[i]))) {
@@ -309,6 +347,30 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
     }
 
     @Override
+    public void onScreenChanged(boolean on) {
+        if (!connected) {
+            return;
+        }
+        try {
+            publish(screenTopic(), on ? "ON" : "OFF", true);
+        } catch (Exception e) {
+            Log.w("MQTT screen state not sent: " + e.getMessage());
+        }
+    }
+
+    @Override
+    public void onWakeOnTouchChanged(boolean enabled) {
+        if (!connected) {
+            return;
+        }
+        try {
+            publish(wakeTopic(), enabled ? "ON" : "OFF", true);
+        } catch (Exception e) {
+            Log.w("MQTT wake screen on touch not sent: " + e.getMessage());
+        }
+    }
+
+    @Override
     public void onCardTypes(int types) {
         if (!connected || types < 0) {
             return;
@@ -366,6 +428,28 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
         card.put("device", device);
         publish(discoveryPrefix() + "/sensor/" + id + "/card/config", card.toString(), true);
 
+        JSONObject scr = new JSONObject();
+        scr.put("name", "Screen");
+        scr.put("unique_id", id + "_screen");
+        scr.put("object_id", id + "_screen");
+        scr.put("icon", "mdi:monitor");
+        scr.put("command_topic", screenCommandTopic());
+        scr.put("state_topic", screenTopic());
+        scr.put("availability_topic", availabilityTopic());
+        scr.put("device", device);
+        publish(discoveryPrefix() + "/switch/" + id + "/screen/config", scr.toString(), true);
+
+        JSONObject wake = new JSONObject();
+        wake.put("name", "Wake screen on touch");
+        wake.put("unique_id", id + "_screen_wake_on_touch");
+        wake.put("object_id", id + "_screen_wake_on_touch");
+        wake.put("icon", "mdi:gesture-tap");
+        wake.put("command_topic", wakeCommandTopic());
+        wake.put("state_topic", wakeTopic());
+        wake.put("availability_topic", availabilityTopic());
+        wake.put("device", device);
+        publish(discoveryPrefix() + "/switch/" + id + "/screen_wake_on_touch/config", wake.toString(), true);
+
         for (int i = 0; i < TYPE_KEYS.length; i++) {
             JSONObject sw = new JSONObject();
             sw.put("name", TYPE_NAMES[i]);
@@ -387,6 +471,8 @@ final class Mqtt implements Led.Listener, Rfid.Listener {
             publish(cardTopic(), cardJson(rfid.last()).toString(), true);
         }
         onCardTypes(rfid.formats());
+        publish(screenTopic(), screen.isOn() ? "ON" : "OFF", true);
+        publish(wakeTopic(), screen.wakeOnTouch() ? "ON" : "OFF", true);
     }
 
     private static JSONObject stateJson(LedState s) throws JSONException {

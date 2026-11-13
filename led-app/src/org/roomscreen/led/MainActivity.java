@@ -146,6 +146,24 @@ public class MainActivity extends Activity {
         title.setText("Room Screen LED");
         title.setTextSize(24);
         head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button screenOff = new Button(this);
+        screenOff.setText("Screen off");
+        screenOff.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                io.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            ApiClient.post("screen", json("on", false));
+                        } catch (Exception e) {
+                            offline(e);
+                        }
+                    }
+                });
+            }
+        });
+        head.addView(screenOff);
         Button settings = new Button(this);
         settings.setText("Settings");
         settings.setOnClickListener(new View.OnClickListener() {
@@ -450,6 +468,17 @@ public class MainActivity extends Activity {
         dark.setChecked(prefs.getBoolean(PREF_DARK, false));
         left.addView(dark);
 
+        section(left, "Screen");
+        JSONObject scr = cfg.optJSONObject("screen");
+        final boolean wakeBefore = scr == null || scr.optBoolean("wake_on_touch", true);
+        final Switch wakeOnTouch = new Switch(this);
+        wakeOnTouch.setText("Wake screen on touch");
+        wakeOnTouch.setTextSize(16);
+        wakeOnTouch.setChecked(wakeBefore);
+        left.addView(wakeOnTouch);
+        note(left, "When off, touching the dark screen does not switch it on."
+                + " Then only Home Assistant or the HTTP API switch it on.");
+
         section(left, "Home Assistant (MQTT)");
         JSONObject mq = cfg.optJSONObject("mqtt");
         note(left, "Status: " + (mq == null ? "unknown" : mq.optBoolean("connected") ? "connected"
@@ -545,6 +574,19 @@ public class MainActivity extends Activity {
                 } catch (Exception e) {
                     toast("Settings not saved: " + e.getMessage());
                     return;
+                }
+                if (wakeOnTouch.isChecked() != wakeBefore) {
+                    final JSONObject wake = json("wake_on_touch", wakeOnTouch.isChecked());
+                    io.execute(new Runnable() {
+                        @Override
+                        public void run() {
+                            try {
+                                ApiClient.post("screen", wake);
+                            } catch (Exception e) {
+                                offline(e);
+                            }
+                        }
+                    });
                 }
                 final boolean darkChanged = dark.isChecked() != prefs.getBoolean(PREF_DARK, false);
                 prefs.edit().putBoolean(PREF_DARK, dark.isChecked()).apply();

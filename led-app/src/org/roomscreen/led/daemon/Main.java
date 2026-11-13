@@ -3,8 +3,9 @@ package org.roomscreen.led.daemon;
 import java.lang.reflect.Method;
 
 /**
- * LED and card reader daemon. Runs as the shell user via app_process, because only
- * system processes and the shell may call the firmware's LED and card reader services:
+ * LED, card reader and display daemon. Runs as the shell user via app_process, because only
+ * system processes and the shell may call the firmware's LED and card reader services
+ * and switch the display through SurfaceFlinger:
  *
  *   CLASSPATH=/data/app/org.roomscreen.led-.../base.apk \
  *       app_process /system/bin org.roomscreen.led.daemon.Main
@@ -13,7 +14,7 @@ import java.lang.reflect.Method;
  * the MQTT bridge.
  */
 public final class Main {
-    static final String VERSION = "0.3";
+    static final String VERSION = "0.4";
 
     private Main() {
     }
@@ -28,13 +29,16 @@ public final class Main {
         led.apply(led.state());
 
         Rfid rfid = new Rfid(store);
-        Mqtt mqtt = new Mqtt(led, rfid, store, serial);
+        Screen screen = new Screen(store);
+        screen.init();
+        Mqtt mqtt = new Mqtt(led, rfid, screen, store, serial);
         led.addListener(mqtt);
         rfid.addListener(mqtt);
+        screen.addListener(mqtt);
 
         HttpApi api;
         try {
-            api = new HttpApi(led, rfid, store, mqtt, serial, store.getInt("http.port", 8765));
+            api = new HttpApi(led, rfid, screen, store, mqtt, serial, store.getInt("http.port", 8765));
         } catch (Exception e) {
             Log.w("HTTP port not opened (daemon already running?): " + e.getMessage());
             System.exit(1);
