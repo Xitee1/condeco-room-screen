@@ -29,9 +29,13 @@ import java.util.concurrent.Executors;
  *                      stops touches on the dark screen from switching it on; {"touch":true}
  *                      is a touch on the dark screen (sent by the app's black page);
  *                      {"brightness":60} sets the screen brightness in percent (1 to 100)
- *   GET  /api/status   daemon, LED service, card reader and MQTT status
+ *   GET  /api/beacon   Bluetooth beacon {"on":false,"uuid":"…","major":1,"minor":1}
+ *   POST /api/beacon   change the beacon, all keys optional: on, uuid (dashes allowed),
+ *                      major and minor (0 to 65535)
+ *   GET  /api/status   daemon, LED service, card reader, beacon and MQTT status
  *   GET  /api/config   settings (only from this device)
- *   POST /api/config   change settings (only from this device)
+ *   POST /api/config   change settings (only from this device), incl. beacon_on, beacon_uuid,
+ *                      beacon_major, beacon_minor
  *
  * Requests from other hosts need the token: header "Authorization: Bearer TOKEN"
  * or query parameter ?token=TOKEN. Requests from 127.0.0.1 need none.
@@ -42,17 +46,20 @@ final class HttpApi {
     private final Led led;
     private final Rfid rfid;
     private final Screen screen;
+    private final Beacon beacon;
     private final Store store;
     private final Mqtt mqtt;
     private final String serial;
     private final ServerSocket server;
     private final ExecutorService pool = Executors.newFixedThreadPool(4);
 
-    HttpApi(Led led, Rfid rfid, Screen screen, Store store, Mqtt mqtt, String serial, int port)
+    HttpApi(Led led, Rfid rfid, Screen screen, Beacon beacon, Store store, Mqtt mqtt, String serial,
+            int port)
             throws IOException {
         this.led = led;
         this.rfid = rfid;
         this.screen = screen;
+        this.beacon = beacon;
         this.store = store;
         this.mqtt = mqtt;
         this.serial = serial;
@@ -175,6 +182,16 @@ final class HttpApi {
             } else {
                 respond(s, 405, error("Method not allowed"));
             }
+        } else if (path.equals("/api/beacon")) {
+            if (method.equals("GET")) {
+                respond(s, 200, beaconJson());
+            } else if (method.equals("POST")) {
+                JSONObject cmd = new JSONObject(body.trim().isEmpty() ? "{}" : body);
+                boolean ok = setBeacon(cmd, "on", "uuid", "major", "minor");
+                respond(s, ok ? 200 : 500, beaconJson());
+            } else {
+                respond(s, 405, error("Method not allowed"));
+            }
         } else if (path.equals("/api/card") && method.equals("GET")) {
             respond(s, 200, Mqtt.cardJson(rfid.last()));
         } else if (path.equals("/api/status") && method.equals("GET")) {
@@ -224,6 +241,7 @@ final class HttpApi {
         o.put("mqtt", mqtt.statusJson());
         o.put("card_reader", readerJson());
         o.put("screen", screenJson());
+        o.put("beacon", beaconJson());
         return o;
     }
 
@@ -236,6 +254,29 @@ final class HttpApi {
         String err = screen.lastError();
         o.put("error", err == null ? JSONObject.NULL : err);
         return o;
+    }
+
+    private JSONObject beaconJson() throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("on", beacon.isOn());
+        o.put("uuid", Beacon.uuidWithDashes(beacon.uuid()));
+        o.put("major", beacon.major());
+        o.put("minor", beacon.minor());
+        String err = beacon.lastError();
+        o.put("error", err == null ? JSONObject.NULL : err);
+        return o;
+    }
+
+    /** Changes the beacon from the given JSON keys; keys that are missing stay as they are. */
+    private boolean setBeacon(JSONObject c, String onKey, String uuidKey, String majorKey, String minorKey)
+            throws JSONException {
+        if (!c.has(onKey) && !c.has(uuidKey) && !c.has(majorKey) && !c.has(minorKey)) {
+            return true;
+        }
+        return beacon.set(c.has(onKey) ? c.getBoolean(onKey) : null,
+                c.has(uuidKey) ? c.getString(uuidKey) : null,
+                c.has(majorKey) ? c.getInt(majorKey) : null,
+                c.has(minorKey) ? c.getInt(minorKey) : null);
     }
 
     private JSONObject readerJson() throws JSONException {
@@ -262,6 +303,7 @@ final class HttpApi {
         o.put("mqtt", mqtt.statusJson());
         o.put("card_reader", readerJson());
         o.put("screen", screenJson());
+        o.put("beacon", beaconJson());
         o.put("version", Main.VERSION);
         o.put("serial", serial);
         return o;
@@ -294,6 +336,9 @@ final class HttpApi {
         Log.i("Settings changed");
         if (!mqttSettings().equals(before)) {
             mqtt.restart();
+        }
+        if (!setBeacon(c, "beacon_on", "beacon_uuid", "beacon_major", "beacon_minor")) {
+            throw new IOException("Beacon not set: " + beacon.lastError());
         }
         if (c.has("card_types")) {
             int wanted = c.getInt("card_types") & 0x0F;

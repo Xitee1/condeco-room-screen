@@ -518,6 +518,25 @@ public class MainActivity extends Activity {
         note(right, "Enable only the card types you use. With all types enabled the reader detects phones but no cards."
                 + " Hold cards on the screen just above the blue LED.");
 
+        section(right, "Bluetooth beacon");
+        JSONObject bea = cfg.optJSONObject("beacon");
+        String beaconError = bea == null || bea.isNull("error") ? null : bea.optString("error");
+        note(right, beaconError != null ? "Status: error (" + beaconError + ")"
+                : bea != null && bea.optBoolean("on") ? "Status: sending" : "Status: off");
+        final Switch beaconOn = new Switch(this);
+        beaconOn.setText("Send iBeacon");
+        beaconOn.setTextSize(16);
+        beaconOn.setChecked(bea != null && bea.optBoolean("on"));
+        right.addView(beaconOn);
+        final EditText beaconUuid = field(right, "UUID", bea == null ? "" : bea.optString("uuid"),
+                InputType.TYPE_CLASS_TEXT);
+        final EditText beaconMajor = field(right, "Major (0-65535)",
+                bea == null ? "1" : Integer.toString(bea.optInt("major", 1)), InputType.TYPE_CLASS_NUMBER);
+        final EditText beaconMinor = field(right, "Minor (0-65535)",
+                bea == null ? "1" : Integer.toString(bea.optInt("minor", 1)), InputType.TYPE_CLASS_NUMBER);
+        note(right, "Each screen gets a random UUID at its first start. The Home Assistant app on a phone"
+                + " can report the nearest screen (sensor \"Beacon Monitor\").");
+
         section(right, "HTTP API");
         note(right, "Port " + cfg.optInt("http_port") + ", from other devices with this token:");
         final TextView token = new TextView(this);
@@ -562,6 +581,10 @@ public class MainActivity extends Activity {
                     c.put("mqtt_user", user.getText().toString());
                     c.put("mqtt_password", password.getText().toString());
                     c.put("mqtt_discovery_prefix", prefix.getText().toString());
+                    c.put("beacon_on", beaconOn.isChecked());
+                    c.put("beacon_uuid", beaconUuid.getText().toString().trim());
+                    c.put("beacon_major", Integer.parseInt(beaconMajor.getText().toString().trim()));
+                    c.put("beacon_minor", Integer.parseInt(beaconMinor.getText().toString().trim()));
                     if (types >= 0) {
                         int wanted = 0;
                         for (int i = 0; i < CARD_TYPES.length; i++) {

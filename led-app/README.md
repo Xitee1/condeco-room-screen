@@ -1,10 +1,10 @@
 # Room Screen LED
 
 Controls the RGB status LED of a Condeco V2 room screen, reports the cards read
-by its card reader and switches the display off and on: locally on the tablet,
-over an HTTP API and over MQTT as Home Assistant entities (light, card sensor,
-switches for the screen, "wake screen on touch" and the card types, a screen
-brightness slider).
+by its card reader, switches the display off and on and sends a Bluetooth iBeacon:
+locally on the tablet, over an HTTP API and over MQTT as Home Assistant entities
+(light, card sensor, switches for the screen, "wake screen on touch", the beacon
+and the card types, a screen brightness slider, beacon UUID, major and minor).
 
 ## Why there is a daemon
 The firmware drives the LED through its own binder service `conrgbledsys`
@@ -70,6 +70,31 @@ itself stays awake.
 - No timeout: the display goes off only on command. After a restart of the daemon
   or the tablet the display is on.
 
+## Bluetooth beacon
+A CSR1010 Bluetooth LE chip next to the card reader can send an iBeacon. The
+firmware's binder service `conblesys` passes commands to the daemon `blemgr`, which
+talks to the chip over `/dev/ttymxc2`; the shell may call the service.
+
+| Transaction | Command |
+|---|---|
+| 1 | stop advertising |
+| 2 | start advertising |
+| 3 | set major, 4 hex digits (`0010` = 16) |
+| 4 | set minor, 4 hex digits |
+| 5 | set UUID, 32 hex digits without dashes |
+
+- After a reboot the chip does not advertise. A start without new values sends
+  its factory values (UUID `00014422-d102-11e1-9b23-00025b00a5a5`, major 3301,
+  minor 0), and the Bluetooth address changes. So the daemon sets UUID, major and
+  minor at every start and then starts or stops advertising.
+- Default: off, a random UUID created at the first start, major 1, minor 1.
+  Stored in `config.properties` (`beacon.enabled`, `beacon.uuid`, `beacon.major`,
+  `beacon.minor`).
+- Seen by a phone at about 2 m with -60 to -88 dBm; the chip reports -74 dBm at
+  1 m. Transmit power and advertising interval cannot be set.
+- Use: the Home Assistant app on a phone has a "Beacon Monitor" sensor that reports
+  iBeacons nearby, so each screen can mark a room.
+
 ## Wallpaper
 The shell may not set the wallpaper (no `SET_WALLPAPER`), a normal app may. The
 app therefore has `WallpaperReceiver`, used by the Condeco Toolbox
@@ -107,9 +132,11 @@ landscape, stacked in portrait). Changes from Home Assistant show up within
 | `POST /api/led` | change state, JSON body, all keys optional: `on`, `rgb` (`"RRGGBB"`), `r`, `g`, `b`, `brightness` (0-255). A colour or brightness without `on` switches the LED on. |
 | `GET /api/screen` | `{"on":true,"wake_on_touch":true,"brightness":59,"error":null}` |
 | `POST /api/screen` | `{"on":false}` / `{"on":true}` switches the display, `{"wake_on_touch":false}` switches "wake screen on touch" off, `{"brightness":60}` sets the brightness in percent |
+| `GET /api/beacon` | `{"on":false,"uuid":"…","major":1,"minor":1,"error":null}` |
+| `POST /api/beacon` | change the beacon, all keys optional: `on`, `uuid` (32 hex digits, dashes allowed), `major`, `minor` (0 to 65535) |
 | `GET /api/card` | last card: `{"id":"A1B2C3D4","time":"2026-11-13T22:50:09+01:00"}` (`null` values if none yet) |
-| `GET /api/status` | version, serial, LED service error, MQTT status, card reader (`card_types`, error, last card), screen |
-| `GET /api/config`, `POST /api/config` | settings, only from the tablet itself. Keys: `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_password`, `mqtt_discovery_prefix`, `new_token` (true), `card_types` (bit mask, see above) |
+| `GET /api/status` | version, serial, LED service error, MQTT status, card reader (`card_types`, error, last card), screen, beacon |
+| `GET /api/config`, `POST /api/config` | settings, only from the tablet itself. Keys: `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_password`, `mqtt_discovery_prefix`, `new_token` (true), `card_types` (bit mask, see above), `beacon_on`, `beacon_uuid`, `beacon_major`, `beacon_minor` |
 
 Authentication: requests from other hosts need the API token, as header
 `Authorization: Bearer TOKEN` or query parameter `?token=TOKEN`. Requests from
@@ -146,10 +173,14 @@ and announces itself with MQTT discovery:
 | `roomscreen/<serial>/screen_wake_on_touch/state`, `roomscreen/<serial>/screen_wake_on_touch/set` | `ON` / `OFF` |
 | `homeassistant/number/roomscreen_<serial>/screen_brightness/config` | discovery of the brightness slider (retained) |
 | `roomscreen/<serial>/screen_brightness/state`, `roomscreen/<serial>/screen_brightness/set` | `1` to `100` |
+| `homeassistant/switch/roomscreen_<serial>/beacon/config`, `homeassistant/text/…/beacon_uuid/config`, `homeassistant/number/…/beacon_major/config`, `…/beacon_minor/config` | discovery of the beacon switch, UUID text and major/minor numbers (retained) |
+| `roomscreen/<serial>/beacon/state` | `{"on":"OFF","uuid":"…","major":1,"minor":1}` (retained) |
+| `roomscreen/<serial>/beacon/on/set`, `…/beacon/uuid/set`, `…/beacon/major/set`, `…/beacon/minor/set` | `ON` / `OFF`, UUID, `0` to `65535` |
 
 Home Assistant shows the device "Room Screen <serial>" with the light "Status LED",
-the sensor "Last card", the switches "Screen" and "Wake screen on touch", the slider "Screen brightness" and the
-configuration switches "Card type …". The sensor's
+the sensor "Last card", the switches "Screen", "Wake screen on touch" and "Bluetooth beacon",
+the slider "Screen brightness" and the configuration entities "Card type …", "Beacon UUID",
+"Beacon major" and "Beacon minor". The sensor's
 state is the card ID, the attribute `time` the time of the presentation. Because
 `time` changes with every presentation, a state trigger without `to:` also fires
 when the same card is presented again.
@@ -173,5 +204,5 @@ or `adb install -r build/room-screen-led.apk`.
 | `src/org/roomscreen/led/MainActivity.java`, `ApiClient.java` | UI, client for the local API |
 | `src/org/roomscreen/led/ScreenOffActivity.java` | black page in front of the dark screen |
 | `src/org/roomscreen/led/WallpaperReceiver.java` | sets the wallpaper for the toolbox |
-| `src/org/roomscreen/led/daemon/` | `Main`, `Led`, `Rfid` (card reader), `Screen` (display), `Store`, `HttpApi`, `Mqtt`, `Log` |
+| `src/org/roomscreen/led/daemon/` | `Main`, `Led`, `Rfid` (card reader), `Screen` (display), `Beacon` (Bluetooth beacon), `Store`, `HttpApi`, `Mqtt`, `Log` |
 | `build.sh` | build script |

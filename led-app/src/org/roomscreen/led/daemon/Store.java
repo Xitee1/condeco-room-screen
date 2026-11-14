@@ -38,6 +38,10 @@ final class Store {
         changed |= defaults("mqtt.password", "");
         changed |= defaults("mqtt.discovery_prefix", "homeassistant");
         changed |= defaults("screen.wake_on_touch", "true");
+        changed |= defaults("beacon.enabled", "false");
+        changed |= defaults("beacon.uuid", Beacon.newUuid());
+        changed |= defaults("beacon.major", "1");
+        changed |= defaults("beacon.minor", "1");
         if (config.getProperty("api.token", "").isEmpty()) {
             config.setProperty("api.token", newToken());
             changed = true;

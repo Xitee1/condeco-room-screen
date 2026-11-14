@@ -36,13 +36,20 @@ import java.nio.charset.StandardCharsets;
  *   <prefix>/number/roomscreen_<serial>/screen_brightness/config  discovery of the brightness slider (retained)
  *   roomscreen/<serial>/screen_brightness/state      1 to 100 (retained)
  *   roomscreen/<serial>/screen_brightness/set        1 to 100 from Home Assistant
+ *   <prefix>/switch/roomscreen_<serial>/beacon/config         discovery of the beacon switch (retained)
+ *   <prefix>/text/roomscreen_<serial>/beacon_uuid/config      discovery of the beacon UUID (retained)
+ *   <prefix>/number/roomscreen_<serial>/beacon_major/config   discovery of beacon major (retained)
+ *   <prefix>/number/roomscreen_<serial>/beacon_minor/config   discovery of beacon minor (retained)
+ *   roomscreen/<serial>/beacon/state                 {"on":"ON","uuid":"…","major":1,"minor":1} (retained)
+ *   roomscreen/<serial>/beacon/<on|uuid|major|minor>/set   from Home Assistant
  */
-final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
+final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon.Listener {
     private static final int KEEP_ALIVE = 60;
 
     private final Led led;
     private final Rfid rfid;
     private final Screen screen;
+    private final Beacon beacon;
     private final Store store;
     private final String serial;
     private final Object writeLock = new Object();
@@ -60,10 +67,11 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
     private volatile boolean connected;
     private volatile String lastError;
 
-    Mqtt(Led led, Rfid rfid, Screen screen, Store store, String serial) {
+    Mqtt(Led led, Rfid rfid, Screen screen, Beacon beacon, Store store, String serial) {
         this.led = led;
         this.rfid = rfid;
         this.screen = screen;
+        this.beacon = beacon;
         this.store = store;
         this.serial = serial;
     }
@@ -106,6 +114,14 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
 
     private String brightnessCommandTopic() {
         return baseTopic() + "/screen_brightness/set";
+    }
+
+    private String beaconTopic() {
+        return baseTopic() + "/beacon/state";
+    }
+
+    private String beaconCommandTopic(String key) {
+        return baseTopic() + "/beacon/" + key + "/set";
     }
 
     private String typesTopic() {
@@ -218,6 +234,7 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         send(subscribePacket(4, screenCommandTopic()));
         send(subscribePacket(5, wakeCommandTopic()));
         send(subscribePacket(6, brightnessCommandTopic()));
+        send(subscribePacket(7, baseTopic() + "/beacon/+/set"));
         announce();
 
         final Socket current = s;
@@ -276,6 +293,9 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
                 }, "mqtt-brightness");
                 t.setDaemon(true);
                 t.start();
+            } else if (topic.startsWith(baseTopic() + "/beacon/") && topic.endsWith("/set")) {
+                setBeacon(topic.substring((baseTopic() + "/beacon/").length(), topic.length() - "/set".length()),
+                        payload.trim());
             } else if (topic.equals(wakeCommandTopic())) {
                 screen.setWakeOnTouch("ON".equalsIgnoreCase(payload.trim()));
             } else if (topic.equals(screenCommandTopic())) {
@@ -404,6 +424,52 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         }
     }
 
+    /** Changes one beacon value from Home Assistant; runs apart from the MQTT read loop. */
+    private void setBeacon(final String key, final String value) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    if (key.equals("on")) {
+                        beacon.set("ON".equalsIgnoreCase(value), null, null, null);
+                    } else if (key.equals("uuid")) {
+                        beacon.set(null, value, null, null);
+                    } else if (key.equals("major")) {
+                        beacon.set(null, null, (int) Math.round(Double.parseDouble(value)), null);
+                    } else if (key.equals("minor")) {
+                        beacon.set(null, null, null, (int) Math.round(Double.parseDouble(value)));
+                    }
+                } catch (Exception e) {
+                    Log.w("Beacon not changed: " + e.getMessage());
+                    onBeaconChanged(beacon);
+                }
+            }
+        }, "mqtt-beacon");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    @Override
+    public void onBeaconChanged(Beacon b) {
+        if (!connected) {
+            return;
+        }
+        try {
+            publish(beaconTopic(), beaconJson(b).toString(), true);
+        } catch (Exception e) {
+            Log.w("MQTT beacon state not sent: " + e.getMessage());
+        }
+    }
+
+    private static JSONObject beaconJson(Beacon b) throws JSONException {
+        JSONObject o = new JSONObject();
+        o.put("on", b.isOn() ? "ON" : "OFF");
+        o.put("uuid", Beacon.uuidWithDashes(b.uuid()));
+        o.put("major", b.major());
+        o.put("minor", b.minor());
+        return o;
+    }
+
     @Override
     public void onCardTypes(int types) {
         if (!connected || types < 0) {
@@ -500,6 +566,55 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         bright.put("device", device);
         publish(discoveryPrefix() + "/number/" + id + "/screen_brightness/config", bright.toString(), true);
 
+        JSONObject bea = new JSONObject();
+        bea.put("name", "Bluetooth beacon");
+        bea.put("unique_id", id + "_beacon");
+        bea.put("object_id", id + "_beacon");
+        bea.put("icon", "mdi:bluetooth-audio");
+        bea.put("command_topic", beaconCommandTopic("on"));
+        bea.put("state_topic", beaconTopic());
+        bea.put("value_template", "{{ value_json.on }}");
+        bea.put("availability_topic", availabilityTopic());
+        bea.put("device", device);
+        publish(discoveryPrefix() + "/switch/" + id + "/beacon/config", bea.toString(), true);
+
+        JSONObject uuid = new JSONObject();
+        uuid.put("name", "Beacon UUID");
+        uuid.put("unique_id", id + "_beacon_uuid");
+        uuid.put("object_id", id + "_beacon_uuid");
+        uuid.put("icon", "mdi:identifier");
+        uuid.put("entity_category", "config");
+        uuid.put("command_topic", beaconCommandTopic("uuid"));
+        uuid.put("state_topic", beaconTopic());
+        uuid.put("value_template", "{{ value_json.uuid }}");
+        uuid.put("min", 32);
+        uuid.put("max", 36);
+        uuid.put("pattern", "^[0-9A-Fa-f]{8}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{12}$");
+        uuid.put("availability_topic", availabilityTopic());
+        uuid.put("device", device);
+        publish(discoveryPrefix() + "/text/" + id + "/beacon_uuid/config", uuid.toString(), true);
+
+        String[] numKeys = {"major", "minor"};
+        String[] numNames = {"Beacon major", "Beacon minor"};
+        for (int i = 0; i < numKeys.length; i++) {
+            JSONObject num = new JSONObject();
+            num.put("name", numNames[i]);
+            num.put("unique_id", id + "_beacon_" + numKeys[i]);
+            num.put("object_id", id + "_beacon_" + numKeys[i]);
+            num.put("icon", "mdi:numeric");
+            num.put("entity_category", "config");
+            num.put("command_topic", beaconCommandTopic(numKeys[i]));
+            num.put("state_topic", beaconTopic());
+            num.put("value_template", "{{ value_json." + numKeys[i] + " }}");
+            num.put("min", 0);
+            num.put("max", 65535);
+            num.put("step", 1);
+            num.put("mode", "box");
+            num.put("availability_topic", availabilityTopic());
+            num.put("device", device);
+            publish(discoveryPrefix() + "/number/" + id + "/beacon_" + numKeys[i] + "/config", num.toString(), true);
+        }
+
         for (int i = 0; i < TYPE_KEYS.length; i++) {
             JSONObject sw = new JSONObject();
             sw.put("name", TYPE_NAMES[i]);
@@ -526,6 +641,7 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         if (screen.brightness() >= 0) {
             publish(brightnessTopic(), Integer.toString(screen.brightness()), true);
         }
+        publish(beaconTopic(), beaconJson(beacon).toString(), true);
     }
 
     private static JSONObject stateJson(LedState s) throws JSONException {
