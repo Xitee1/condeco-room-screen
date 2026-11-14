@@ -43,6 +43,7 @@ TOUCH_ROTATION_FIX=1              # 1 = touch follows display rotation (see READ
 LED_SERVICE=1                     # 1 = boot images start the Room Screen LED daemon (see README)
 UPDATE_PKGS=(Condeco.Connectv2 com.condecosoftware.connectv2install com.fsl.android.ota)
 LED_HTTP_PORT=8765                # HTTP port of the Room Screen LED daemon on the tablet
+ADB_TCP_PORT=5555                 # port of "6) Mods > ADB over network"
 MQTT_HOST=""                      # defaults for "6) Mods > Room Screen LED: MQTT"; empty = ask
 MQTT_PORT=1883
 MQTT_USER=""
@@ -61,7 +62,7 @@ AUTOSTART_SVC="toolbox_autostart"
 LED_SVC="toolbox_led"
 LED_PKG="org.roomscreen.led"
 
-SER=""   # tablet serial; empty = detect the single connected tablet
+SER=""   # tablet serial (ro.serialno); empty = detect the single connected tablet
 
 # ---- Output ------------------------------------------------------------------
 say_hdr()  { printf '\n\033[1;36m== %s ==\033[0m\n' "$*" >&2; }
@@ -95,11 +96,16 @@ short_sha() { sha256sum "$1" | cut -c1-16; }
 need() { command -v "$1" >/dev/null 2>&1; }
 
 # ---- Tablet selection (never touch other ADB/fastboot devices) -------------
+is_network() { [[ "$1" =~ :[0-9]+$ ]]; }   # ADB transport "IP:port"
 adb_tablets() {
-  local s
-  adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1}' | while read -r s; do
-    [[ "$(adb -s "$s" shell getprop ro.hardware 2>/dev/null < /dev/null | tr -d '\r')" == freescale ]] && echo "$s"
-  done
+  # Prints "serial transport" per tablet (ro.hardware=freescale); serial = ro.serialno.
+  # A tablet on USB and on the network at once is listed once, with the USB transport.
+  local t info
+  adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1}' | while read -r t; do
+    info="$(adb -s "$t" shell 'echo "$(getprop ro.hardware) $(getprop ro.serialno)"' 2>/dev/null < /dev/null | tr -d '\r')"
+    [[ "${info%% *}" == freescale && -n "${info#* }" ]] || continue
+    if is_network "$t"; then echo "1 ${info#* } $t"; else echo "0 ${info#* } $t"; fi
+  done | sort -k2,2 -k1,1n | awk '!seen[$2]++ {print $2, $3}'
 }
 fastboot_tablets() {
   local s
@@ -114,9 +120,18 @@ one_serial() {
   [[ "$n" -gt 1 ]] && say_err "More than one tablet connected, choose one with --serial: $(echo $1)"
   return 1
 }
+adb_transport() {
+  # Prints the ADB transport (USB serial or IP:port) of the tablet: SER, else the single one.
+  if [[ -n "$SER" ]] && adb devices 2>/dev/null | awk 'NR>1 && $2=="device"{print $1}' | grep -qx -F "$SER"; then
+    echo "$SER"; return 0   # on USB the transport is the serial
+  fi
+  local list s; list="$(adb_tablets)"
+  if [[ -n "$SER" ]]; then s="$SER"; else s="$(one_serial "$(awk '{print $1}' <<< "$list")")" || return 1; fi
+  awk -v s="$s" '$1 == s {print $2; f = 1} END {exit !f}' <<< "$list"
+}
 A() {
-  local s="$SER"; [[ -n "$s" ]] || s="$(one_serial "$(adb_tablets)")" || return 1
-  adb -s "$s" "$@" < /dev/null   # adb shell would otherwise eat the answers typed into this script
+  local t; t="$(adb_transport)" || return 1
+  adb -s "$t" "$@" < /dev/null   # adb shell would otherwise eat the answers typed into this script
 }
 FB() {
   local s="$SER"
@@ -128,7 +143,7 @@ FB() {
   fi
   fastboot -s "$s" "$@" < /dev/null
 }
-adb_serial()      { if [[ -n "$SER" ]]; then echo "$SER"; else one_serial "$(adb_tablets)"; fi; }
+adb_serial()      { if [[ -n "$SER" ]]; then echo "$SER"; else one_serial "$(adb_tablets | awk '{print $1}')"; fi; }
 fastboot_serial() { if [[ -n "$SER" ]]; then echo "$SER"; else one_serial "$(fastboot_tablets)"; fi; }
 
 # ---- USB disk (ums) ----------------------------------------------------------
@@ -217,6 +232,14 @@ wait_boot_completed() {
   say_warn "Android boot not completed in time"; return 1
 }
 require_adb() { A get-state 2>/dev/null | grep -q device || { say_err "ADB not detected. Run '3) Boot to RAM' first (starts Android with ADB, writes nothing)."; return 1; }; }
+require_usb() {
+  # $1 = step. Steps that reach fastboot or the download mode need USB; ADB over the
+  # network cannot get there. Without ADB the tablet is on USB anyway.
+  local t; t="$(adb_transport 2>/dev/null)" || return 0
+  is_network "$t" || return 0
+  say_err "'$1' needs USB: connect the micro-USB cable (fastboot and the download mode do not work over the network)."
+  return 1
+}
 
 # ---- Download mode and U-Boot over USB ---------------------------------------
 enter_download_mode() {
@@ -299,6 +322,14 @@ saved_autostart_desc() {
   local f; f="$(autostart_desc_file "$1")"
   if [[ -s "$f" ]]; then cat "$f"; else printf 'none (ADB only)'; fi
 }
+# ADB over network at every boot, saved by '6) Mods > ADB over network': the port.
+# No file = off.
+adb_tcp_file() { printf '%s/adb-tcp.port' "$(dev_dir "$1")"; }
+saved_adb_tcp_port() { local f; f="$(adb_tcp_file "$1")"; [[ -s "$f" ]] && cat "$f"; return 0; }
+saved_adb_tcp_desc() {
+  local p; p="$(saved_adb_tcp_port "$1")"
+  if [[ -n "$p" ]]; then printf 'on, port %s' "$p"; else printf 'off'; fi
+}
 
 # ---- Boot image building -------------------------------------------------------
 ensure_adb_pubkey() {
@@ -365,8 +396,9 @@ touch_fix_block() {
 build_boot_image() {
   # $1 = source boot image (device original), $2 = output image,
   # $3 = autostart shell command (empty = no autostart),
-  # $4 = folder with the device's /system/usr/idc files (empty = no touch fix)
-  local src="$1" out="$2" cmd="${3:-}" idc="${4:-}" t; t="$(mktemp -d)"
+  # $4 = folder with the device's /system/usr/idc files (empty = no touch fix),
+  # $5 = ADB TCP port (empty = ADB over USB only)
+  local src="$1" out="$2" cmd="${3:-}" idc="${4:-}" tcp="${5:-}" t; t="$(mktemp -d)"
   ensure_adb_pubkey || { rm -rf "$t"; return 1; }
   python3 -I "$TOOLS/bootimg.py" unpack "$src" "$t/img" >/dev/null || { say_err "Image not built: cannot unpack $src"; rm -rf "$t"; return 1; }
   zcat "$t/img/ramdisk" > "$t/rd0.cpio" || { say_err "Image not built: ramdisk is not gzip"; rm -rf "$t"; return 1; }
@@ -374,10 +406,11 @@ build_boot_image() {
   for f in default.prop init.freescale.rc init.freescale.emmc.rc init.freescale.sd.rc; do
     ramdisk_has "$t/rd0.cpio" "$f" || { say_err "Image not built: $f not found in ramdisk"; rm -rf "$t"; return 1; }
   done
-  # default.prop: ADB on, no authorization prompt (key below)
+  # default.prop: ADB on, no authorization prompt (key below); optionally also over network
   ramdisk_get "$t/rd0.cpio" default.prop > "$t/default.prop"
-  local kv k v
-  for kv in ro.secure=0 ro.adb.secure=0 ro.debuggable=1 persist.sys.usb.config=adb; do
+  local kv k v props=(ro.secure=0 ro.adb.secure=0 ro.debuggable=1 persist.sys.usb.config=adb)
+  [[ -n "$tcp" ]] && props+=("service.adb.tcp.port=$tcp")
+  for kv in "${props[@]}"; do
     k="${kv%%=*}"; v="${kv#*=}"
     if grep -q "^$k=" "$t/default.prop"; then sed -i "s|^$k=.*|$k=$v|" "$t/default.prop"; else printf '%s=%s\n' "$k" "$v" >> "$t/default.prop"; fi
   done
@@ -463,6 +496,7 @@ stage_read() {
   # Reads what the toolbox needs: boot partition (basis of every boot image),
   # firmware info and touch config.
   say_hdr "1) Read device (U-Boot ums, read only)"
+  require_usb "1) Read device" || return 1
   local dev; dev="$(enter_ums)" || return 1
   check_not_mounted "$dev" || return 1
   local serial; serial="$(ums_serial "$dev")"
@@ -523,6 +557,7 @@ stage_read() {
 # ---- 2) Full backup -------------------------------------------------------------
 stage_full_backup() {
   say_hdr "2) Full backup (U-Boot ums, read only, optional)"
+  require_usb "2) Full backup" || return 1
   local dev; dev="$(enter_ums)" || return 1
   check_not_mounted "$dev" || return 1
   local serial; serial="$(ums_serial "$dev")"
@@ -550,6 +585,7 @@ stage_full_backup() {
 stage_ram() {
   # Boots the current boot image (the one '8) Permanently flash' would write) from RAM.
   say_hdr "3) Boot to RAM (starts Android with ADB, writes nothing)"
+  require_usb "3) Boot to RAM" || return 1
   if [[ "$(detect_state)" == adb ]]; then
     say_ok "ADB detected: $(adb_serial)"
     confirm "Restart from RAM with the current boot image?" || return 0
@@ -866,6 +902,53 @@ print(json.dumps(c))
     say_err "MQTT not connected: $(json_get "$st" mqtt.error)"; return 1
   fi
 }
+tablet_ip() {
+  # Prints the tablet's first IPv4 address (not loopback), empty if none.
+  A shell ip -4 -o addr show 2>/dev/null | tr -d '\r' | awk '$2 != "lo" {split($4, a, "/"); print a[1]; exit}'
+}
+mods_adb_network() {
+  # ADB over TCP: now (adb tcpip, until reboot) or at every boot (saved, built into
+  # the boot image as service.adb.tcp.port). adbd still requires this PC's key.
+  local serial; serial="$(adb_serial)" || return 1
+  local now; now="$(A shell getprop service.adb.tcp.port | tr -d '\r')"
+  [[ "$now" =~ ^[1-9][0-9]*$ ]] && say_info "Now:          on (port $now)" || say_info "Now:          off"
+  say_info "At boot:      $(saved_adb_tcp_desc "$serial") (saved setting)"
+  say_info "* = setting for the boot image, requires '8) Permanently flash' to take effect"
+  local sel; sel="$(choose "ADB over network:" "On now, until reboot" "On at every boot *" "Off (now and at boot) *")" || return 0
+  case "$sel" in
+    "On now, until reboot")
+      is_network "$(adb_transport)" && { say_ok "ADB over network: already on (connected over the network)"; return 0; }
+      A tcpip "$ADB_TCP_PORT" >/dev/null 2>&1 || { say_err "ADB over network not switched on: adb tcpip failed"; return 1; }
+      sleep 3; A wait-for-device >/dev/null 2>&1
+      local ip; ip="$(tablet_ip)"
+      [[ -n "$ip" ]] && { mkdir -p "$DATA_DIR"; printf '%s' "$ip" > "$(last_host_file)"; }
+      say_ok "ADB over network: on until reboot (port $ADB_TCP_PORT)"
+      say_info "Connect with 'n) Network' or: adb connect ${ip:-<tablet IP>}:$ADB_TCP_PORT"
+      ;;
+    "On at every boot *")
+      mkdir -p "$(dev_dir "$serial")"
+      printf '%s' "$ADB_TCP_PORT" > "$(adb_tcp_file "$serial")"
+      say_ok "ADB over network at boot saved: on (port $ADB_TCP_PORT)"
+      say_warn "Not active yet: takes effect only after '8) Permanently flash'."
+      say_info "'3) Boot to RAM' tests it once without writing; after a power cycle it is gone again."
+      ;;
+    "Off (now and at boot) *")
+      if is_network "$(adb_transport)"; then
+        confirm "This toolbox is connected over the network; switching off ends the connection. Continue?" || { say_info "Cancelled"; return 0; }
+      fi
+      local saved_before; saved_before="$(saved_adb_tcp_port "$serial")"
+      rm -f "$(adb_tcp_file "$serial")"
+      if [[ "$now" =~ ^[1-9][0-9]*$ ]]; then
+        A usb >/dev/null 2>&1 || { say_err "ADB over network not switched off: adb usb failed"; return 1; }
+        sleep 3; A wait-for-device >/dev/null 2>&1
+      fi
+      say_ok "ADB over network: off"
+      if [[ -n "$saved_before" ]]; then
+        say_warn "At boot still on: the flashed image changes only with '8) Permanently flash'."
+      fi
+      ;;
+  esac
+}
 menu_mods() {
   require_adb || return 1
   while true; do
@@ -876,7 +959,9 @@ menu_mods() {
     echo "  w) Wallpaper (set an image, reset; needs the Room Screen LED app)" >&2
     echo "  k) Send key (back, home, recents)" >&2
     echo "  m) Room Screen LED: MQTT (send the settings from this PC)" >&2
+    echo "  a) ADB over network (now, or at every boot *)" >&2
     echo "  b) Back" >&2
+    echo "  * requires permanent flash to take effect" >&2
     case "$(ask 'Choice:')" in
       o) mods_orientation ;;
       l) mods_launcher ;;
@@ -884,6 +969,7 @@ menu_mods() {
       w) mods_wallpaper ;;
       k) mods_sendkey ;;
       m) mods_mqtt ;;
+      a) mods_adb_network ;;
       b|"") return 0 ;;
       *) say_warn "Unknown choice" ;;
     esac
@@ -938,7 +1024,9 @@ build_toolbox_image() {
   [[ -f "$orig" ]] || { say_err "File not found: $orig"; say_info "Run '1) Read device' for this tablet first."; return 1; }
   ensure_idc_files "$serial" || say_warn "Touch config not found for $serial (run '1) Read device')"
   say_info "Autostart: $(saved_autostart_desc "$serial")"
-  build_boot_image "$orig" "$(toolbox_image "$serial")" "$(saved_autostart_cmd "$serial")" "$(idc_dir "$serial")"
+  say_info "ADB over network: $(saved_adb_tcp_desc "$serial")"
+  build_boot_image "$orig" "$(toolbox_image "$serial")" "$(saved_autostart_cmd "$serial")" "$(idc_dir "$serial")" \
+    "$(saved_adb_tcp_port "$serial")"
 }
 warn_no_backup() {
   local serial="$1"
@@ -1032,12 +1120,14 @@ menu_autostart() {
   printf '%s' "$AS_CMD" > "$(autostart_cmd_file "$serial")"
   printf '%s' "$AS_DESC" > "$(autostart_desc_file "$serial")"
   say_ok "Autostart saved: $AS_DESC"
-  say_info "Test it with '3) Boot to RAM' or write it with '8) Permanently flash'."
+  say_warn "Not active yet: takes effect only after '8) Permanently flash'."
+  say_info "'3) Boot to RAM' tests it once without writing; after a power cycle it is gone again."
 }
 stage_flash() {
   # Works from every state: ADB, fastboot, USB disk (ums), download mode.
   # Without ADB or fastboot the serial comes from the USB disk.
   say_hdr "8) Permanently flash (writes the boot image to the tablet)"
+  require_usb "8) Permanently flash" || return 1
   local st serial; st="$(detect_state)"
   case "$st" in
     adb)      serial="$(adb_serial)" || return 1 ;;
@@ -1056,13 +1146,18 @@ stage_status() {
   say_hdr "Status"
   local st; st="$(detect_state)"
   case "$st" in
-    adb)      say_ok "State: adb ($(adb_serial))" ;;
+    adb)      local tr; tr="$(adb_transport)"
+              if is_network "$tr"; then say_ok "State: adb over network ($(adb_serial), $tr)"
+              else say_ok "State: adb over USB ($(adb_serial))"; fi ;;
     fastboot) say_ok "State: fastboot ($(fastboot_serial))"; return 0 ;;
     ums)      local d; d="$(find_ums_disks | head -1)"; say_ok "State: ums (/dev/$d, serial $(ums_serial "$d"))"
               say_info "To boot normally: disconnect 12V, DIP switch on normal ($DIP_NORMAL), connect 12V."; return 0 ;;
     download) say_ok "State: download mode ($IMX_USB_ID)"
               say_info "To boot normally: disconnect 12V, DIP switch on normal ($DIP_NORMAL), connect 12V."; return 0 ;;
-    none)     say_warn "State: no tablet detected"; return 0 ;;
+    none)     say_warn "State: no tablet detected"
+              local off; off="$(network_tablets | grep -v '(tablet ' | paste -sd' ' -)"
+              [[ -z "$off" ]] || say_info "Network connection not ready: $off. After a reboot adb reconnects within a minute, or use 'n) Network'."
+              return 0 ;;
   esac
   wait_boot_completed
   local serial; serial="$(adb_serial)"
@@ -1075,11 +1170,71 @@ stage_status() {
   say_info "Navigation:   $(enabled_accessibility | paste -sd, - | sed 's/^$/no accessibility service enabled/')"
   local led; led="$(A shell getprop "init.svc.$LED_SVC" | tr -d '\r')"
   say_info "LED daemon:   $LED_SVC ${led:-not defined}"
+  local tcp; tcp="$(A shell getprop service.adb.tcp.port | tr -d '\r')"
+  if [[ "$tcp" =~ ^[1-9][0-9]*$ ]]; then say_info "ADB network:  on (port $tcp), at boot: $(saved_adb_tcp_desc "$serial") (saved setting)"
+  else say_info "ADB network:  off, at boot: $(saved_adb_tcp_desc "$serial") (saved setting)"; fi
   say_info "Touch:        $(A shell 'grep -q " /system/usr/idc " /proc/mounts && echo follows display rotation || echo fixed to the base orientation' | tr -d '\r')"
   say_info "Rotation:     user_rotation=$(A shell settings get system user_rotation | tr -d '\r'), accelerometer_rotation=$(A shell settings get system accelerometer_rotation | tr -d '\r')"
   say_info "Device data:  $(dev_dir "$serial")"
   say_info "Updates:"
   show_updates
+}
+
+# ---- n) Network ------------------------------------------------------------------
+last_host_file() { printf '%s/last-host' "$DATA_DIR"; }
+network_connect() {
+  # $1 = host or host:port. Connects ADB over the network and checks that it is a tablet.
+  local h="$1"; [[ "$h" == *:* ]] || h="$h:$ADB_TCP_PORT"
+  # A connection left over from before a reboot stays "offline"; drop it and connect anew.
+  adb disconnect "$h" >/dev/null 2>&1
+  local r i; r="$(adb connect "$h" 2>&1 | tr -d '\r')"
+  for i in 1 2 3 4 5; do
+    adb devices 2>/dev/null | awk 'NR>1 {print $1, $2}' | grep -qx -F "$h device" && break
+    sleep 1
+  done
+  adb devices 2>/dev/null | awk 'NR>1 {print $1, $2}' | grep -qx -F "$h device" \
+    || { say_err "Not connected: $h ($r)"; return 1; }
+  local info; info="$(adb -s "$h" shell 'echo "$(getprop ro.hardware) $(getprop ro.serialno)"' 2>/dev/null < /dev/null | tr -d '\r')"
+  [[ "${info%% *}" == freescale ]] || { adb disconnect "$h" >/dev/null 2>&1; say_err "Not connected: $h is not a tablet"; return 1; }
+  mkdir -p "$DATA_DIR"; printf '%s' "${h%:*}" > "$(last_host_file)"
+  say_ok "Connected: $h (tablet ${info#* })"
+}
+network_tablets() {
+  # Prints one line per network connection to a tablet: "IP:port (tablet SERIAL)", or
+  # "IP:port (offline)" etc. for a connection that is not ready (only the last host the
+  # toolbox used, since such a connection cannot be asked what it is).
+  local last t st info; last="$(cat "$(last_host_file)" 2>/dev/null)"
+  adb devices 2>/dev/null | awk 'NR>1 && $1 ~ /:[0-9]+$/ {print $1, $2}' | while read -r t st; do
+    if [[ "$st" == device ]]; then
+      info="$(adb -s "$t" shell 'echo "$(getprop ro.hardware) $(getprop ro.serialno)"' 2>/dev/null < /dev/null | tr -d '\r')"
+      [[ "${info%% *}" == freescale ]] && echo "$t (tablet ${info#* })"
+    elif [[ -n "$last" && "${t%:*}" == "$last" ]]; then
+      echo "$t ($st)"
+    fi
+  done
+}
+menu_network() {
+  say_hdr "n) Network (ADB over network)"
+  say_info "Needs ADB over network on the tablet ('6) Mods > ADB over network', over USB once)."
+  local conns=() c
+  while IFS= read -r c; do [[ -n "$c" ]] && conns+=("$c"); done < <(network_tablets)
+  if [[ ${#conns[@]} -eq 0 ]]; then say_info "Connected: none"
+  else for c in "${conns[@]}"; do say_info "Connected: $c"; done; fi
+  local items=("Connect")
+  for c in "${conns[@]}"; do items+=("Disconnect $c"); done
+  local sel; sel="$(choose "Network:" "${items[@]}")" || return 0
+  case "$sel" in
+    Connect)
+      local last h; last="$(cat "$(last_host_file)" 2>/dev/null)"
+      h="$(ask "Tablet IP or host name${last:+ [$last]}:")"; h="${h:-$last}"
+      [[ -n "$h" ]] || { say_info "Cancelled"; return 0; }
+      network_connect "$h" ;;
+    "Disconnect "*)
+      local t; t="$(awk '{print $2}' <<< "$sel")"
+      adb disconnect "$t" >/dev/null 2>&1
+      if adb devices 2>/dev/null | awk 'NR>1 {print $1}' | grep -qx -F "$t"; then say_err "Not disconnected: $t"; return 1; fi
+      say_ok "Disconnected: $t" ;;
+  esac
 }
 
 # ---- Menu ----------------------------------------------------------------------
@@ -1104,9 +1259,10 @@ menu() {
   3) Boot to RAM          starts Android with ADB, writes nothing
   4) Updates              show, disable, enable
   5) Apps                 install, uninstall
-  6) Mods                 orientation, launcher, navigation buttons, wallpaper, send key
+  6) Mods                 orientation, launcher, navigation, wallpaper, keys, MQTT, ADB over network *
   7) Autostart *          app, URL in a browser, none
   8) Permanently flash    writes the boot image to the tablet
+  n) Network              connect or disconnect ADB over network
   q) Quit
   * requires permanent flash to take effect
 MENU
@@ -1120,6 +1276,7 @@ MENU
       6) menu_mods ;;
       7) menu_autostart ;;
       8) stage_flash ;;
+      n) menu_network ;;
       q) return 0 ;;
       *) say_warn "Unknown choice" ;;
     esac
@@ -1127,18 +1284,22 @@ MENU
 }
 usage() {
   cat >&2 <<'USAGE'
-Usage: condeco-toolbox.sh [--serial SERIAL] [COMMAND]
+Usage: condeco-toolbox.sh [--serial SERIAL] [--host HOST[:PORT]] [COMMAND]
 Commands: status, read, backup, ram, updates, apps, mods, autostart, flash, key back|home|recents
-Without a command the interactive menu starts.
+Without a command the interactive menu starts. --host connects ADB over the network
+first (steps 1, 2, 3 and 8 still need USB).
 USAGE
 }
 
 if [[ "${TOOLBOX_NO_MAIN:-0}" != "1" ]]; then
-  if [[ "${1:-}" == "--serial" ]]; then
+  HOST=""
+  while [[ "${1:-}" == --serial || "${1:-}" == --host ]]; do
     [[ -n "${2:-}" ]] || { usage; exit 2; }
-    SER="$2"; shift 2
-  fi
+    if [[ "$1" == --serial ]]; then SER="$2"; else HOST="$2"; fi
+    shift 2
+  done
   check_tools || { say_err "Requirements missing (see above)."; exit 1; }
+  [[ -z "$HOST" ]] || network_connect "$HOST" || exit 1
   case "${1:-}" in
     "")        menu ;;
     status)    stage_status ;;

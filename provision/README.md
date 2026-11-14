@@ -14,6 +14,7 @@ No soldering, no serial console: DIP switch, micro-USB and the 12V supply.
                                      # status, read, backup, ram, updates, apps, mods, autostart, flash
 ./condeco-toolbox.sh key back        # send back, home or recents (rescue without navigation bar)
 ./condeco-toolbox.sh --serial <SN>   # when more than one tablet is connected
+./condeco-toolbox.sh --host <IP>     # connect ADB over the network first (see "ADB over network")
 ```
 
 ## Requirements (Arch Linux package names)
@@ -28,15 +29,16 @@ No soldering, no serial console: DIP switch, micro-USB and the 12V supply.
 ## Menu
 | Key | Section | What it does |
 |---|---|---|
-| s | Status / verify | State (adb, fastboot, ums, download mode), boot device, firmware, autostart, foreground app, launcher, rotation, update packages |
+| s | Status / verify | State (adb, fastboot, ums, download mode), boot device, firmware, autostart, foreground app, launcher, LED daemon, ADB over network, rotation, update packages |
 | 1 | Read device | Loads `uboot-ums.imx` and reads what the toolbox needs: the boot partition (basis of every boot image), the firmware info and the touch config files. Takes seconds |
 | 2 | Full backup | Copies the whole eMMC (optional, about 35 minutes). The toolbox never uses it, it is only a safety net. Runs right after step 1 without a power cycle |
 | 3 | Boot to RAM | Builds the current boot image and boots it from RAM: Android with ADB, touch fix, LED daemon and the saved autostart. Writes nothing |
 | 4 | Updates | Shows the vendor update packages, disables or enables them all |
 | 5 | Apps | Installs an APK from `apks/` or any path, uninstalls user apps, lists user apps |
-| 6 | Mods | Orientation (landscape, portrait, flipped, auto-rotate), launcher (lists every installed launcher), navigation buttons (enables an accessibility service plus "display over other apps"), wallpaper (an image from `wallpapers/` or any path, or reset; see below), send key (back, home, recents) |
+| 6 | Mods | Orientation (landscape, portrait, flipped, auto-rotate), launcher (lists every installed launcher), navigation buttons (enables an accessibility service plus "display over other apps"), wallpaper (an image from `wallpapers/` or any path, or reset; see below), send key (back, home, recents), Room Screen LED MQTT settings, ADB over network (see below) |
 | 7 | Autostart | Chooses an app, a URL (in a chosen browser) or nothing to start after boot. Only saves the setting (`devices/<serial>/autostart.cmd`, `autostart.txt`); marked with `*` in the menu because it takes effect only with step 8 |
 | 8 | Permanently flash | Builds the current boot image and writes it to the boot partition (fastboot with the DIP on normal, U-Boot ums with the DIP on download) |
+| n | Network | Connects ADB over the network to a tablet (IP or host name, the last one is suggested) or disconnects one tablet's network connection (other ADB devices are never listed or touched) |
 
 Steps 4 to 7 need Android with ADB (step 3). Step 8 works from every state: with
 ADB, in fastboot, as USB disk or in download mode. Updates, apps and mods change
@@ -95,7 +97,8 @@ different firmware versions (Condeco updates the boot image and the system
 together), so the kernel must match the system. Step 1 stores the original as
 `devices/<serial>/boot-original.img`; it is never overwritten. Every image is
 built from it with these changes:
-- `default.prop`: `ro.secure=0`, `ro.adb.secure=0`, `ro.debuggable=1`, `persist.sys.usb.config=adb`
+- `default.prop`: `ro.secure=0`, `ro.adb.secure=0`, `ro.debuggable=1`, `persist.sys.usb.config=adb`,
+  plus `service.adb.tcp.port` when ADB over network at boot is on (see below)
 - `adb_keys`: the public key of this PC (`~/.android/adbkey.pub`), so ADB needs no confirmation on the screen
 - storage fix: `init.freescale.sd.rc` replaced by `init.freescale.emmc.rc`
 - touch rotation fix (see below), unless `TOUCH_ROTATION_FIX=0`
@@ -158,7 +161,9 @@ drops root and there is no other way to run a command at boot without an app.
 - fastboot flashing is used only when fastboot reports a `boot` partition: the
   tablet's own U-Boot does, the patched USB U-Boot does not.
 - Only tablets are addressed: ADB devices with `ro.hardware=freescale`, fastboot
-  devices with product `NXP i.MX`. A phone on wireless ADB is ignored.
+  devices with product `NXP i.MX`. A phone on wireless ADB is ignored. A tablet is
+  identified by `ro.serialno` (the USB serial), also over the network; connected over
+  USB and the network at once, it counts once and USB is used.
 
 ## When a serial console is still needed
 Only if the U-Boot in `images/` does not run on a tablet (different board
@@ -188,6 +193,31 @@ the copy (Android keeps its own). The receiver accepts only senders with the
 (1280x800, an image of that size fits without cropping) and centres it on a black
 canvas of the size Android wants (at least 1280x1280); a plain image would be
 shown zoomed in. "Reset" returns to Android's default image wallpaper.
+
+## ADB over network
+Android 8 has no "Wireless debugging" (Android 11 and later), but adbd can listen
+on TCP. "6) Mods > ADB over network" offers:
+- **On now, until reboot:** `adb tcpip 5555` over USB; the toolbox shows the
+  `adb connect <IP>:5555` command.
+- **On at every boot \*:** only saves the port (`devices/<serial>/adb-tcp.port`).
+  It is **not active until "8) Permanently flash"** writes a boot image with
+  `service.adb.tcp.port` in `default.prop` ("3) Boot to RAM" tests it once, gone
+  after a power cycle). Like the autostart, it is marked with `*` in the menu.
+- **Off (now and at boot) \*:** switches adbd back to USB at once (`adb usb`) and
+  deletes the saved setting. A flashed image with it on keeps it at boot until
+  step 8 writes a new one.
+
+Once it is on, the toolbox itself works over the network too: "n) Network" or
+`--host <IP>` connects, and the status shows "adb over network". Steps 1, 2, 3 and
+8 still need USB (fastboot and the download mode are USB only) and say so. When
+the toolbox is connected over the network, "Off" asks first, because it ends that
+connection.
+
+The port is `ADB_TCP_PORT` in `toolbox.conf` (default 5555). The user build checks
+ADB keys even with `ro.adb.secure=0` (that property only counts in userdebug/eng
+builds), so only a PC whose key is in the image's `adb_keys` gets in. The
+connection itself is not encrypted; use it in a trusted network only. USB stays
+available at the same time.
 
 ## Room Screen LED: MQTT
 "6) Mods > Room Screen LED: MQTT" sends the MQTT settings to the Room Screen LED
