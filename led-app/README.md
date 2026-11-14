@@ -50,10 +50,12 @@ as one).
   Condeco app also read it while they run.
 
 ## Screen off
-The firmware never lets Android go to sleep: in
-`PowerManagerService.goToSleepNoUpdateLocked` the boot check is inverted, so the
-power key, `KEYCODE_SLEEP` and the screen timeout do nothing once the tablet has
-booted. The backlight in sysfs is closed to the shell, but the shell holds
+The firmware emptied `PowerManagerService$BinderService.goToSleep`: it only checks
+the event time and returns, so the power key, `KEYCODE_SLEEP` and apps cannot put
+Android to sleep. The screen timeout inside the power manager is untouched (with
+`stay_on_while_plugged_in` 0 and a short `screen_off_timeout` the tablet sleeps,
+and `input keyevent KEYCODE_WAKEUP` wakes it), but the daemon does not use that
+yet. The backlight in sysfs is closed to the shell, but the shell holds
 `ACCESS_SURFACE_FLINGER`. The daemon therefore switches the display through
 SurfaceFlinger (`SurfaceControl.setDisplayPowerMode`, 0 = off, 2 = on). Android
 itself stays awake.

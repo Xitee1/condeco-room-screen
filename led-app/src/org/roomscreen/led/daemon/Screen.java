@@ -10,10 +10,10 @@ import java.util.concurrent.CopyOnWriteArrayList;
 /**
  * Switches the display off and on.
  *
- * The Condeco firmware never lets Android go to sleep: in
- * PowerManagerService.goToSleepNoUpdateLocked the boot check is inverted, so the
- * power key, KEYCODE_SLEEP and the screen timeout do nothing after boot. The
- * shell holds ACCESS_SURFACE_FLINGER, so the daemon switches the display through
+ * The Condeco firmware emptied PowerManagerService$BinderService.goToSleep (it only
+ * checks the event time and returns), so the power key, KEYCODE_SLEEP and apps
+ * cannot put Android to sleep. The screen timeout inside the power manager still
+ * works, but is not used here. The shell holds ACCESS_SURFACE_FLINGER, so the daemon switches the display through
  * SurfaceFlinger instead: SurfaceControl.setDisplayPowerMode(display, 0 = off,
  * 2 = normal). Android itself stays awake and does not switch the display on again.
  *
