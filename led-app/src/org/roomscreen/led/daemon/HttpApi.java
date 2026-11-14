@@ -321,7 +321,7 @@ final class HttpApi {
             store.set("mqtt.port", Integer.toString(c.getInt("mqtt_port")));
         }
         if (c.has("mqtt_user")) {
-            store.set("mqtt.user", c.getString("mqtt_user"));
+            store.set("mqtt.user", c.getString("mqtt_user").trim());
         }
         if (c.has("mqtt_password")) {
             store.set("mqtt.password", c.getString("mqtt_password"));

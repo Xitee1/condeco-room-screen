@@ -40,12 +40,22 @@ as one).
   behind the lower edge of the display, not in the bar with the logo.
 - **Card types:** stored in the reader's own flash (reader command `M`, bits
   `0x01` HID Prox 125 kHz, `0x02` HID iClass, `0x04` ISO 14443A, `0x08` ISO 15693).
-  **Enable only the types in use.** With all four enabled (factory setting `0F`)
-  the reader detects phones but no cards. With only ISO 14443A it reads Mifare
+  **If cards are not detected, enable only the types in use.** On one screen, with
+  all four enabled (factory setting `0F`), the reader detected phones but no cards
+  until only ISO 14443A was left. Later both screens read cards with all four
+  enabled; the cause is unknown. If in doubt, test with a phone first: if the
+  reader detects it, the reader itself works. With only ISO 14443A it reads Mifare
   Classic, DESFire and NTAG cards. The reader loses this setting at every boot
   (`rfidmanagerd` seems to reload its firmware), so the daemon stores the chosen
   types (`rfid.card_types` in `config.properties`) and sets them again at start.
 - **Phones** are detected too, with a new random ID (`08…`) each time.
+- **Reader not responding:** once, after a boot, the reader answered nothing and
+  detected neither cards nor phones. It hung in reset: the firmware's init script
+  exports GPIO 203 (`RFID_RESET`) and 204 (`RFID_LOADER`) as outputs, which sets
+  both to 0 (reset, boot loader), and `rfidmanagerd` sets them to 1 only if it runs
+  after that export (a race at boot). Setting 204 and then 203 to 1 (root) brought it
+  back. The daemon asks the reader again every 60 s until it answers; the UI shows
+  "Card reader: not responding" meanwhile.
 - Only one process should read the queue. The preinstalled Condeco test app and the
   Condeco app also read it while they run.
 
@@ -115,17 +125,25 @@ shown zoomed in. Only senders with the `DUMP` permission
 
 ## Local UI
 On/off switch, sliders for red, green, blue and brightness, eight quick colours,
-"Off", the last card and "Screen off". Fits the screen without scrolling (two columns in
-landscape, stacked in portrait). Changes from Home Assistant show up within
-2 seconds.
+"Off", the last card and "Screen off", plus two status lines: "MQTT: connected /
+disabled / not connected (reason)" and "Card reader: ready (card types) / not
+responding", green when fine, red otherwise. Fits the screen without scrolling (two
+columns in landscape, stacked in portrait). Changes from Home Assistant show up
+within 2 seconds.
 
-"Settings" opens a second screen:
+Both screens always keep the bottom 48 dp free for a navigation bar app such as
+VirtualSoftKeys, whose bar is an overlay that Android does not report to apps.
+
+"Settings" opens a second screen (fits without scrolling in landscape; it still
+scrolls when the soft keyboard covers a field). Version and serial are shown under
+the title.
 - Appearance: dark mode (stored in the app).
 - Screen: wake screen on touch.
-- Home Assistant (MQTT): status, on/off, host, port, user, password, discovery prefix.
-- Card reader: status and the card types.
+- Home Assistant (MQTT): status (green/red), on/off, host, port, user, password,
+  discovery prefix.
+- Card reader: status (green/red) and the card types.
+- Bluetooth beacon: status, on/off, UUID, major and minor.
 - HTTP API: port, token, "Create new token".
-- About: version and serial.
 
 ## HTTP API (port 8765)
 | Request | Effect |
@@ -156,8 +174,10 @@ Response (state):
 `output` is the colour actually sent to the LED (colour scaled by brightness).
 
 ## MQTT / Home Assistant
-Enable MQTT in "Settings" and enter the broker. The daemon uses MQTT 3.1.1, QoS 0,
-and announces itself with MQTT discovery:
+Enable MQTT in "Settings" and enter the broker, or send the settings from the PC
+with the toolbox ("6) Mods > Room Screen LED: MQTT", see `../provision/README.md`).
+Spaces around host and user are removed when saving. The daemon uses MQTT 3.1.1,
+QoS 0, and announces itself with MQTT discovery:
 
 | Topic | Content |
 |---|---|

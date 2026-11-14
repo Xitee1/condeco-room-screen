@@ -36,13 +36,18 @@ import java.util.concurrent.atomic.AtomicReference;
 /**
  * Local control. All changes go to the LED daemon on 127.0.0.1, the same API
  * Home Assistant uses. The main screen fits without scrolling: two columns in
- * landscape, stacked in portrait. Settings open as a second screen.
+ * landscape, stacked in portrait. Settings open as a second screen and fit
+ * without scrolling in landscape (the scroll view stays for the soft keyboard).
+ * Both always leave room at the bottom for a navigation bar app (e.g. the
+ * VirtualSoftKeys overlay, which Android does not report to apps).
  */
 public class MainActivity extends Activity {
 
     private static final int[] PRESETS = {
             0xFF0000, 0x00FF00, 0x0000FF, 0xFFFFFF, 0xFFFF00, 0x00FFFF, 0xFF00FF, 0xFF8000,
     };
+    private static final int COLOR_OK = 0xFF4CAF50;
+    private static final int COLOR_ERROR = 0xFFF44336;
     private static final String[] PRESET_NAMES = {
             "Red", "Green", "Blue", "White", "Yellow", "Cyan", "Magenta", "Orange",
     };
@@ -53,6 +58,9 @@ public class MainActivity extends Activity {
     private static final String[] CARD_TYPE_NAMES = {
             "ISO 14443A (Mifare, DESFire, NTAG)", "ISO 15693", "HID iClass", "HID Prox 125 kHz",
     };
+    private static final String[] CARD_TYPE_SHORT = {"ISO 14443A", "ISO 15693", "HID iClass", "HID Prox"};
+    /** Room kept free at the bottom for a navigation bar app (VirtualSoftKeys: 48 px at mdpi). */
+    private static final int NAV_BAR_DP = 48;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newSingleThreadExecutor();
@@ -66,6 +74,8 @@ public class MainActivity extends Activity {
     private SeekBar brightness;
     private TextView status;
     private TextView card;
+    private TextView mqttLine;
+    private TextView readerLine;
     private SharedPreferences prefs;
     private boolean inSettings;
     private boolean updating;
@@ -130,7 +140,7 @@ public class MainActivity extends Activity {
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
-        root.setPadding(pad, pad, pad, pad);
+        root.setPadding(pad, pad, pad, pad + dp(NAV_BAR_DP));
 
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
@@ -209,6 +219,15 @@ public class MainActivity extends Activity {
         card.setPadding(0, dp(12), 0, 0);
         card.setText("Last card: none");
         left.addView(card);
+
+        mqttLine = new TextView(this);
+        mqttLine.setTextSize(16);
+        mqttLine.setPadding(0, dp(12), 0, 0);
+        left.addView(mqttLine);
+        readerLine = new TextView(this);
+        readerLine.setTextSize(16);
+        readerLine.setPadding(0, dp(4), 0, 0);
+        left.addView(readerLine);
 
         LinearLayout row = null;
         for (int i = 0; i < PRESETS.length; i++) {
@@ -314,12 +333,62 @@ public class MainActivity extends Activity {
         }
     }
 
-    private void showCard(JSONObject c) {
+    private void showStatus(JSONObject st) {
         if (card == null || inSettings) {
             return;
         }
-        card.setText(c.isNull("id") ? "Last card: none"
+        JSONObject reader = st.optJSONObject("card_reader");
+        JSONObject c = reader == null ? null : reader.optJSONObject("last_card");
+        card.setText(c == null || c.isNull("id") ? "Last card: none"
                 : "Last card: " + c.optString("id") + "   " + shortTime(c.optString("time")));
+        JSONObject mq = st.optJSONObject("mqtt");
+        mqttLine.setText("MQTT: " + mqttState(mq));
+        mqttLine.setTextColor(mqttOk(mq) ? COLOR_OK : COLOR_ERROR);
+        readerLine.setText("Card reader: " + readerState(reader));
+        readerLine.setTextColor(readerOk(reader) ? COLOR_OK : COLOR_ERROR);
+    }
+
+    // Status texts, the same on the main screen and in the settings.
+
+    private static boolean mqttOk(JSONObject mq) {
+        return mq != null && mq.optBoolean("connected");
+    }
+
+    private static String mqttState(JSONObject mq) {
+        if (mq == null) {
+            return "unknown";
+        }
+        if (mq.optBoolean("connected")) {
+            return "connected";
+        }
+        if (!mq.optBoolean("enabled", true)) {
+            return "disabled";
+        }
+        return mq.isNull("error") ? "not connected" : "not connected (" + mq.optString("error") + ")";
+    }
+
+    private static boolean readerOk(JSONObject r) {
+        return r != null && r.isNull("error") && !r.isNull("card_types");
+    }
+
+    private static String readerState(JSONObject r) {
+        if (r == null) {
+            return "unknown";
+        }
+        if (!r.isNull("error")) {
+            return "error (" + r.optString("error") + ")";
+        }
+        if (r.isNull("card_types")) {
+            return "not responding";
+        }
+        int types = r.optInt("card_types");
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < CARD_TYPES.length; i++) {
+            if ((types & CARD_TYPES[i]) != 0) {
+                b.append(b.length() == 0 ? "" : ", ").append(CARD_TYPE_SHORT[i]);
+            }
+        }
+        return "ready (" + (b.length() == 0 ? "no card types" : b) + ")";
     }
 
     /** "2026-11-13T22:50:09+01:00" -> "13.11. 22:50:09". */
@@ -362,11 +431,11 @@ public class MainActivity extends Activity {
             public void run() {
                 try {
                     deliver(ApiClient.get("led"));
-                    final JSONObject c = ApiClient.get("card");
+                    final JSONObject st = ApiClient.get("status");
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
-                            showCard(c);
+                            showStatus(st);
                         }
                     });
                 } catch (Exception e) {
@@ -426,18 +495,25 @@ public class MainActivity extends Activity {
 
         LinearLayout page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
-        page.setPadding(pad, pad / 2, pad, pad / 2);
+        page.setPadding(pad, pad / 2, pad, pad / 2 + dp(NAV_BAR_DP));
 
         LinearLayout head = new LinearLayout(this);
         head.setGravity(Gravity.CENTER_VERTICAL);
         Button back = new Button(this);
         back.setText("Back");
         head.addView(back);
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setPadding(dp(16), 0, 0, 0);
         TextView title = new TextView(this);
         title.setText("Settings");
         title.setTextSize(24);
-        title.setPadding(dp(16), 0, 0, 0);
-        head.addView(title, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titles.addView(title);
+        TextView about = new TextView(this);
+        about.setText("Room Screen LED " + cfg.optString("version") + ", device " + cfg.optString("serial"));
+        about.setTextSize(12);
+        titles.addView(about);
+        head.addView(titles, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button save = new Button(this);
         save.setText("Save");
         head.addView(save);
@@ -481,8 +557,8 @@ public class MainActivity extends Activity {
 
         section(left, "Home Assistant (MQTT)");
         JSONObject mq = cfg.optJSONObject("mqtt");
-        note(left, "Status: " + (mq == null ? "unknown" : mq.optBoolean("connected") ? "connected"
-                : mq.isNull("error") ? "not connected" : "not connected (" + mq.optString("error") + ")"));
+        TextView mqttStatus = note(left, "Status: " + mqttState(mq));
+        mqttStatus.setTextColor(mqttOk(mq) ? COLOR_OK : COLOR_ERROR);
         final Switch enabled = new Switch(this);
         enabled.setText("MQTT enabled");
         enabled.setTextSize(16);
@@ -498,24 +574,28 @@ public class MainActivity extends Activity {
                 InputType.TYPE_CLASS_TEXT);
         note(left, "Topics: " + cfg.optString("mqtt_base_topic") + "/...");
 
-        // Right: card reader, HTTP API, about
+        // Right: card reader, beacon, HTTP API
         section(right, "Card reader");
         JSONObject reader = cfg.optJSONObject("card_reader");
         final int types = reader == null || reader.isNull("card_types") ? -1 : reader.optInt("card_types");
-        String readerError = reader == null || reader.isNull("error") ? null : reader.optString("error");
-        note(right, readerError != null ? "Status: error (" + readerError + ")"
-                : types < 0 ? "Status: card types not reported" : "Status: ready");
+        TextView readerStatus = note(right, "Status: " + readerState(reader));
+        readerStatus.setTextColor(readerOk(reader) ? COLOR_OK : COLOR_ERROR);
         final CheckBox[] typeBoxes = new CheckBox[CARD_TYPES.length];
+        LinearLayout typeRow = null;
         for (int i = 0; i < CARD_TYPES.length; i++) {
+            if (i % 2 == 0) {
+                typeRow = new LinearLayout(this);
+                right.addView(typeRow);
+            }
             CheckBox b = new CheckBox(this);
             b.setText(CARD_TYPE_NAMES[i]);
-            b.setTextSize(16);
+            b.setTextSize(15);
             b.setChecked(types >= 0 && (types & CARD_TYPES[i]) != 0);
             b.setEnabled(types >= 0);
-            right.addView(b);
+            typeRow.addView(b, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
             typeBoxes[i] = b;
         }
-        note(right, "Enable only the card types you use. With all types enabled the reader detects phones but no cards."
+        note(right, "If cards are not detected, enable only the card types you use. If in doubt, test with a phone."
                 + " Hold cards on the screen just above the blue LED.");
 
         section(right, "Bluetooth beacon");
@@ -530,27 +610,30 @@ public class MainActivity extends Activity {
         right.addView(beaconOn);
         final EditText beaconUuid = field(right, "UUID", bea == null ? "" : bea.optString("uuid"),
                 InputType.TYPE_CLASS_TEXT);
-        final EditText beaconMajor = field(right, "Major (0-65535)",
+        final EditText beaconMajor = field(right, "Major, minor",
                 bea == null ? "1" : Integer.toString(bea.optInt("major", 1)), InputType.TYPE_CLASS_NUMBER);
-        final EditText beaconMinor = field(right, "Minor (0-65535)",
-                bea == null ? "1" : Integer.toString(bea.optInt("minor", 1)), InputType.TYPE_CLASS_NUMBER);
-        note(right, "Each screen gets a random UUID at its first start. The Home Assistant app on a phone"
-                + " can report the nearest screen (sensor \"Beacon Monitor\").");
+        final EditText beaconMinor = new EditText(this);
+        beaconMinor.setText(bea == null ? "1" : Integer.toString(bea.optInt("minor", 1)));
+        beaconMinor.setSingleLine(true);
+        beaconMinor.setInputType(InputType.TYPE_CLASS_NUMBER);
+        ((LinearLayout) beaconMajor.getParent()).addView(beaconMinor,
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        note(right, "Major and minor 0-65535. Each screen gets a random UUID at its first start. The Home"
+                + " Assistant app on a phone can report the nearest screen (sensor \"Beacon Monitor\").");
 
         section(right, "HTTP API");
         note(right, "Port " + cfg.optInt("http_port") + ", from other devices with this token:");
+        LinearLayout tokenRow = new LinearLayout(this);
+        tokenRow.setGravity(Gravity.CENTER_VERTICAL);
         final TextView token = new TextView(this);
         token.setText(cfg.optString("api_token"));
         token.setTextSize(16);
         token.setTextIsSelectable(true);
-        right.addView(token);
+        tokenRow.addView(token, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Button newToken = new Button(this);
         newToken.setText("Create new token");
-        right.addView(newToken, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        section(right, "About");
-        note(right, "Room Screen LED " + cfg.optString("version") + ", device " + cfg.optString("serial"));
+        tokenRow.addView(newToken);
+        right.addView(tokenRow);
 
         back.setOnClickListener(new View.OnClickListener() {
             @Override
@@ -668,12 +751,13 @@ public class MainActivity extends Activity {
         parent.addView(t);
     }
 
-    private void note(LinearLayout parent, String text) {
+    private TextView note(LinearLayout parent, String text) {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextSize(14);
         t.setPadding(0, dp(2), 0, dp(4));
         parent.addView(t);
+        return t;
     }
 
     private EditText field(LinearLayout parent, String label, String value, int type) {
