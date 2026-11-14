@@ -10,11 +10,11 @@ import java.lang.reflect.Method;
  *   CLASSPATH=/data/app/org.roomscreen.led-.../base.apk \
  *       app_process /system/bin org.roomscreen.led.daemon.Main
  *
- * Restores the last LED state, reads the card reader, then serves the HTTP API and
- * the MQTT bridge.
+ * Restores the last LED state, reads the card reader, sets the Bluetooth beacon, then
+ * serves the HTTP API and the MQTT bridge.
  */
 public final class Main {
-    static final String VERSION = "0.8";
+    static final String VERSION = "0.9";
 
     private Main() {
     }
@@ -31,14 +31,16 @@ public final class Main {
         Rfid rfid = new Rfid(store);
         Screen screen = new Screen(store);
         screen.init();
-        Mqtt mqtt = new Mqtt(led, rfid, screen, store, serial);
+        Beacon beacon = new Beacon(store);
+        Mqtt mqtt = new Mqtt(led, rfid, screen, beacon, store, serial);
         led.addListener(mqtt);
         rfid.addListener(mqtt);
         screen.addListener(mqtt);
+        beacon.addListener(mqtt);
 
         HttpApi api;
         try {
-            api = new HttpApi(led, rfid, screen, store, mqtt, serial, store.getInt("http.port", 8765));
+            api = new HttpApi(led, rfid, screen, beacon, store, mqtt, serial, store.getInt("http.port", 8765));
         } catch (Exception e) {
             Log.w("HTTP port not opened (daemon already running?): " + e.getMessage());
             System.exit(1);
@@ -46,6 +48,7 @@ public final class Main {
         }
         Log.i("HTTP API on port " + api.port());
         rfid.start();
+        beacon.start();
         mqtt.start();
         api.serve();
     }
