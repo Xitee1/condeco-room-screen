@@ -27,7 +27,8 @@ import java.util.concurrent.Executors;
  *   GET  /api/screen   display state {"on":true}
  *   POST /api/screen   switch the display, body {"on":false} or {"on":true}; {"wake_on_touch":false}
  *                      stops touches on the dark screen from switching it on; {"touch":true}
- *                      is a touch on the dark screen (sent by the app's black page)
+ *                      is a touch on the dark screen (sent by the app's black page);
+ *                      {"brightness":60} sets the screen brightness in percent (1 to 100)
  *   GET  /api/status   daemon, LED service, card reader and MQTT status
  *   GET  /api/config   settings (only from this device)
  *   POST /api/config   change settings (only from this device)
@@ -162,6 +163,9 @@ final class HttpApi {
                 if (cmd.has("wake_on_touch")) {
                     screen.setWakeOnTouch(cmd.getBoolean("wake_on_touch"));
                 }
+                if (cmd.has("brightness")) {
+                    ok = screen.setBrightness(cmd.getInt("brightness"));
+                }
                 if (cmd.optBoolean("touch", false)) {
                     screen.touch();
                 } else if (cmd.has("on")) {
@@ -227,6 +231,8 @@ final class HttpApi {
         JSONObject o = new JSONObject();
         o.put("on", screen.isOn());
         o.put("wake_on_touch", screen.wakeOnTouch());
+        int b = screen.brightness();
+        o.put("brightness", b < 0 ? JSONObject.NULL : b);
         String err = screen.lastError();
         o.put("error", err == null ? JSONObject.NULL : err);
         return o;

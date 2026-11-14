@@ -26,6 +26,9 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * Card types ("formats", reader command M, stored in the reader's flash):
  *   0x01 HID Prox 125 kHz, 0x02 iClass, 0x04 ISO 14443A (Mifare, DESFire, NTAG), 0x08 ISO 15693
  * With all types enabled the reader detects phones but no cards; enable only the types in use.
+ * The setting does not survive a reboot (rfidmanagerd seems to reload the reader
+ * firmware at boot), so the daemon stores it (rfid.card_types) and sets it again
+ * at every start.
  */
 final class Rfid {
     interface Listener {
@@ -60,6 +63,8 @@ final class Rfid {
     /** The reader repeats a card about every 0.5 to 2 s while it lies on the reader. */
     private static final long SAME_PRESENTATION_MS = 3000;
     private static final long ANSWER_TIMEOUT_MS = 3000;
+    /** read_timed sometimes returns at once with nothing; then wait this long. */
+    private static final long EMPTY_READ_PAUSE_MS = 300;
 
     private final Store store;
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
@@ -72,6 +77,7 @@ final class Rfid {
     private volatile String lastError;
     private String expectedAnswer;
     private String answer;
+    private IBinder binder;
 
     Rfid(Store store) {
         this.store = store;
@@ -107,6 +113,11 @@ final class Rfid {
                             Integer f = queryFormats();
                             Log.i(f == null ? "Card reader: card types not reported"
                                     : String.format("Card reader: card types 0x%02X", f));
+                            int wanted = store.getInt("rfid.card_types", -1);
+                            if (f != null && wanted >= 0 && wanted != f) {
+                                Log.i(String.format("Card reader: restoring saved card types 0x%02X", wanted));
+                                setFormats(wanted);
+                            }
                         } catch (Exception e) {
                             Log.w("Card reader: card types not read: " + e.getMessage());
                         }
@@ -155,6 +166,8 @@ final class Rfid {
             return null;
         }
         formats = Integer.parseInt(a, 16);
+        store.set("rfid.card_types", Integer.toString(formats));
+        store.saveConfig();
         Log.i(String.format("Card reader: card types set to 0x%02X", formats));
         notifyTypes();
         return formats;
@@ -189,10 +202,16 @@ final class Rfid {
         int delay = 1;
         while (true) {
             try {
+                long t0 = System.currentTimeMillis();
                 String chunk = readTimed(256, 1000);
                 lastError = null;
                 delay = 1;
-                if (chunk != null && !chunk.isEmpty()) {
+                if (chunk == null || chunk.isEmpty()) {
+                    // no data; when the call came back at once, pause instead of spinning
+                    if (System.currentTimeMillis() - t0 < EMPTY_READ_PAUSE_MS) {
+                        Thread.sleep(EMPTY_READ_PAUSE_MS);
+                    }
+                } else {
                     buffer.append(chunk);
                     int nl;
                     while ((nl = buffer.indexOf("\n")) >= 0) {
@@ -201,7 +220,10 @@ final class Rfid {
                         handleLine(line);
                     }
                 }
+            } catch (InterruptedException e) {
+                return;
             } catch (Exception e) {
+                binder = null;   // fetch the service again after an error
                 Throwable cause = e.getCause() != null ? e.getCause() : e;
                 String err = cause.getClass().getSimpleName() + ": " + cause.getMessage();
                 if (!err.equals(lastError)) {
@@ -250,7 +272,7 @@ final class Rfid {
 
     // ---- binder -------------------------------------------------------------
 
-    private static String readTimed(int size, int timeoutMs) throws Exception {
+    private String readTimed(int size, int timeoutMs) throws Exception {
         IBinder binder = service();
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
@@ -267,7 +289,7 @@ final class Rfid {
         }
     }
 
-    private static void write(String s) throws Exception {
+    private void write(String s) throws Exception {
         IBinder binder = service();
         Parcel data = Parcel.obtain();
         Parcel reply = Parcel.obtain();
@@ -282,13 +304,18 @@ final class Rfid {
         }
     }
 
-    private static IBinder service() throws Exception {
+    /** The binder of conrfidsys, fetched once and again after an error. */
+    private synchronized IBinder service() throws Exception {
+        if (binder != null && binder.isBinderAlive()) {
+            return binder;
+        }
         Class<?> sm = Class.forName("android.os.ServiceManager");
         Method get = sm.getMethod("getService", String.class);
-        IBinder binder = (IBinder) get.invoke(null, SERVICE);
-        if (binder == null) {
+        IBinder b = (IBinder) get.invoke(null, SERVICE);
+        if (b == null) {
             throw new IllegalStateException("Service not found: " + SERVICE);
         }
-        return binder;
+        binder = b;
+        return b;
     }
 }

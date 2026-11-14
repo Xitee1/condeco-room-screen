@@ -190,6 +190,10 @@ canvas of the size Android wants (at least 1280x1280); a plain image would be
 shown zoomed in. "Reset" returns to Android's default image wallpaper.
 
 ## Known limits
+- **Ethernet at 1 Gbit/s is unreliable.** On a gigabit switch port the link comes
+  up as `1Gbps/Full - flow control off` (kernel log), and large packets get lost:
+  MQTT drops every 90 s, web pages hang. With the switch port set to 100 Mbit/s it
+  works. Over WLAN the problem was not seen.
 - No system navigation bar on this build, see "Navigation buttons".
 - Without the touch rotation fix only the base orientation (landscape) can be used.
 - Browsers and launchers must support Android 8 (API 26). Tested: Cromite 138 (last

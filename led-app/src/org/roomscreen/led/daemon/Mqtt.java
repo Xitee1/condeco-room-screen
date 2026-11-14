@@ -33,6 +33,9 @@ import java.nio.charset.StandardCharsets;
  *   <prefix>/switch/roomscreen_<serial>/screen_wake_on_touch/config  discovery of the "wake screen on touch" switch (retained)
  *   roomscreen/<serial>/screen_wake_on_touch/state   ON / OFF (retained)
  *   roomscreen/<serial>/screen_wake_on_touch/set     ON / OFF from Home Assistant
+ *   <prefix>/number/roomscreen_<serial>/screen_brightness/config  discovery of the brightness slider (retained)
+ *   roomscreen/<serial>/screen_brightness/state      1 to 100 (retained)
+ *   roomscreen/<serial>/screen_brightness/set        1 to 100 from Home Assistant
  */
 final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
     private static final int KEEP_ALIVE = 60;
@@ -95,6 +98,14 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
 
     private String wakeCommandTopic() {
         return baseTopic() + "/screen_wake_on_touch/set";
+    }
+
+    private String brightnessTopic() {
+        return baseTopic() + "/screen_brightness/state";
+    }
+
+    private String brightnessCommandTopic() {
+        return baseTopic() + "/screen_brightness/set";
     }
 
     private String typesTopic() {
@@ -206,6 +217,7 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         send(subscribePacket(3, baseTopic() + "/card_types/+/set"));
         send(subscribePacket(4, screenCommandTopic()));
         send(subscribePacket(5, wakeCommandTopic()));
+        send(subscribePacket(6, brightnessCommandTopic()));
         announce();
 
         final Socket current = s;
@@ -254,6 +266,16 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
                 led.apply(fromHomeAssistant(led.state(), new JSONObject(payload)));
             } else if (topic.equals(discoveryPrefix() + "/status") && payload.equals("online")) {
                 announce();
+            } else if (topic.equals(brightnessCommandTopic())) {
+                final int percent = (int) Math.round(Double.parseDouble(payload.trim()));
+                Thread t = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        screen.setBrightness(percent);
+                    }
+                }, "mqtt-brightness");
+                t.setDaemon(true);
+                t.start();
             } else if (topic.equals(wakeCommandTopic())) {
                 screen.setWakeOnTouch("ON".equalsIgnoreCase(payload.trim()));
             } else if (topic.equals(screenCommandTopic())) {
@@ -371,6 +393,18 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
     }
 
     @Override
+    public void onBrightnessChanged(int percent) {
+        if (!connected || percent < 0) {
+            return;
+        }
+        try {
+            publish(brightnessTopic(), Integer.toString(percent), true);
+        } catch (Exception e) {
+            Log.w("MQTT screen brightness not sent: " + e.getMessage());
+        }
+    }
+
+    @Override
     public void onCardTypes(int types) {
         if (!connected || types < 0) {
             return;
@@ -450,6 +484,22 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         wake.put("device", device);
         publish(discoveryPrefix() + "/switch/" + id + "/screen_wake_on_touch/config", wake.toString(), true);
 
+        JSONObject bright = new JSONObject();
+        bright.put("name", "Screen brightness");
+        bright.put("unique_id", id + "_screen_brightness");
+        bright.put("object_id", id + "_screen_brightness");
+        bright.put("icon", "mdi:brightness-6");
+        bright.put("command_topic", brightnessCommandTopic());
+        bright.put("state_topic", brightnessTopic());
+        bright.put("min", 1);
+        bright.put("max", 100);
+        bright.put("step", 1);
+        bright.put("unit_of_measurement", "%");
+        bright.put("mode", "slider");
+        bright.put("availability_topic", availabilityTopic());
+        bright.put("device", device);
+        publish(discoveryPrefix() + "/number/" + id + "/screen_brightness/config", bright.toString(), true);
+
         for (int i = 0; i < TYPE_KEYS.length; i++) {
             JSONObject sw = new JSONObject();
             sw.put("name", TYPE_NAMES[i]);
@@ -473,6 +523,9 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener {
         onCardTypes(rfid.formats());
         publish(screenTopic(), screen.isOn() ? "ON" : "OFF", true);
         publish(wakeTopic(), screen.wakeOnTouch() ? "ON" : "OFF", true);
+        if (screen.brightness() >= 0) {
+            publish(brightnessTopic(), Integer.toString(screen.brightness()), true);
+        }
     }
 
     private static JSONObject stateJson(LedState s) throws JSONException {
