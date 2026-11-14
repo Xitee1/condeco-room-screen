@@ -189,6 +189,18 @@ the copy (Android keeps its own). The receiver accepts only senders with the
 canvas of the size Android wants (at least 1280x1280); a plain image would be
 shown zoomed in. "Reset" returns to Android's default image wallpaper.
 
+## Room Screen LED: MQTT
+"6) Mods > Room Screen LED: MQTT" sends the MQTT settings to the Room Screen LED
+daemon, so they need not be typed on the tablet. It asks for host, port, user,
+password (hidden) and discovery prefix; Enter keeps the value in brackets, taken
+from `toolbox.conf` (`MQTT_HOST`, `MQTT_PORT`, `MQTT_USER`, `MQTT_PASSWORD`,
+`MQTT_DISCOVERY_PREFIX`) or else from the tablet. An empty password keeps the
+tablet's. The settings go as a JSON file to `/data/local/tmp`, are posted to
+`http://127.0.0.1:8765/api/config` on the tablet (local requests need no token) and
+the file is deleted. After 5 s the toolbox reports "MQTT connected: host:port" or
+"MQTT not connected: reason". `toolbox.conf` is not in git, but a password there is
+stored in plain text.
+
 ## Known limits
 - **Ethernet at 1 Gbit/s is unreliable.** On a gigabit switch port the link comes
   up as `1Gbps/Full - flow control off` (kernel log), and large packets get lost:

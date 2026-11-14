@@ -25,7 +25,8 @@ import java.util.concurrent.CopyOnWriteArrayList;
  *
  * Card types ("formats", reader command M, stored in the reader's flash):
  *   0x01 HID Prox 125 kHz, 0x02 iClass, 0x04 ISO 14443A (Mifare, DESFire, NTAG), 0x08 ISO 15693
- * With all types enabled the reader detects phones but no cards; enable only the types in use.
+ * Once, with all types enabled, the reader detected phones but no cards; later all types worked.
+ * If cards are not detected, enable only the types in use; a phone shows whether the reader works.
  * The setting does not survive a reboot (rfidmanagerd seems to reload the reader
  * firmware at boot), so the daemon stores it (rfid.card_types) and sets it again
  * at every start.
@@ -63,6 +64,7 @@ final class Rfid {
     /** The reader repeats a card about every 0.5 to 2 s while it lies on the reader. */
     private static final long SAME_PRESENTATION_MS = 3000;
     private static final long ANSWER_TIMEOUT_MS = 3000;
+    private static final long QUERY_RETRY_MS = 60000;
     /** read_timed sometimes returns at once with nothing; then wait this long. */
     private static final long EMPTY_READ_PAUSE_MS = 300;
 
@@ -109,17 +111,35 @@ final class Rfid {
                 Thread q = new Thread(new Runnable() {
                     @Override
                     public void run() {
-                        try {
-                            Integer f = queryFormats();
-                            Log.i(f == null ? "Card reader: card types not reported"
-                                    : String.format("Card reader: card types 0x%02X", f));
-                            int wanted = store.getInt("rfid.card_types", -1);
-                            if (f != null && wanted >= 0 && wanted != f) {
-                                Log.i(String.format("Card reader: restoring saved card types 0x%02X", wanted));
-                                setFormats(wanted);
+                        // asks again until the reader answers (it may hang in reset after boot)
+                        boolean first = true;
+                        while (formats < 0) {
+                            if (!first) {
+                                try {
+                                    Thread.sleep(QUERY_RETRY_MS);
+                                } catch (InterruptedException e) {
+                                    return;
+                                }
                             }
-                        } catch (Exception e) {
-                            Log.w("Card reader: card types not read: " + e.getMessage());
+                            try {
+                                Integer f = queryFormats();
+                                if (f == null) {
+                                    if (first) {
+                                        Log.w("Card reader: not responding, asking again every "
+                                                + QUERY_RETRY_MS / 1000 + " s");
+                                    }
+                                } else {
+                                    Log.i(String.format("Card reader: card types 0x%02X", f));
+                                    int wanted = store.getInt("rfid.card_types", -1);
+                                    if (wanted >= 0 && wanted != f) {
+                                        Log.i(String.format("Card reader: restoring saved card types 0x%02X", wanted));
+                                        setFormats(wanted);
+                                    }
+                                }
+                            } catch (Exception e) {
+                                Log.w("Card reader: card types not read: " + e.getMessage());
+                            }
+                            first = false;
                         }
                     }
                 }, "rfid-query");

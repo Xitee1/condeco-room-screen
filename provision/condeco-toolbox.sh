@@ -42,6 +42,12 @@ AUTOSTART_DELAY=20                # seconds after boot_completed
 TOUCH_ROTATION_FIX=1              # 1 = touch follows display rotation (see README)
 LED_SERVICE=1                     # 1 = boot images start the Room Screen LED daemon (see README)
 UPDATE_PKGS=(Condeco.Connectv2 com.condecosoftware.connectv2install com.fsl.android.ota)
+LED_HTTP_PORT=8765                # HTTP port of the Room Screen LED daemon on the tablet
+MQTT_HOST=""                      # defaults for "6) Mods > Room Screen LED: MQTT"; empty = ask
+MQTT_PORT=1883
+MQTT_USER=""
+MQTT_PASSWORD=""
+MQTT_DISCOVERY_PREFIX="homeassistant"
 
 CONF="$HERE/toolbox.conf"
 # shellcheck source=/dev/null
@@ -789,6 +795,77 @@ mods_wallpaper() {
     say_err "Wallpaper not changed: ${data:-$(printf '%s' "$res" | tail -1)}"; return 1
   fi
 }
+led_api() {
+  # $1 = API path (status, config). Prints the answer of the Room Screen LED daemon on the tablet.
+  A shell curl -s -m 5 "http://127.0.0.1:$LED_HTTP_PORT/api/$1" 2>/dev/null | tr -d '\r'
+}
+json_get() {
+  # $1 = JSON text, $2 = dotted key (e.g. mqtt.error). Prints the value, empty if missing or null.
+  python3 -I -c '
+import json, sys
+try:
+    v = json.loads(sys.argv[1])
+    for k in sys.argv[2].split("."):
+        v = v[k]
+except Exception:
+    v = None
+print("" if v is None else (str(v).lower() if isinstance(v, bool) else v))
+' "$1" "$2"
+}
+mods_mqtt() {
+  # Sends MQTT settings to the Room Screen LED daemon (POST /api/config from the tablet
+  # itself, so no API token is needed), then reports the connection.
+  local st; st="$(led_api status)"
+  [[ -n "$(json_get "$st" version)" ]] \
+    || { say_err "Room Screen LED daemon not reachable on port $LED_HTTP_PORT. Install room-screen-led.apk with '5) Apps' and flash an image with the LED service."; return 1; }
+  local cfg; cfg="$(led_api config)"
+  say_info "Enter keeps the value in [brackets] (from toolbox.conf, else from the tablet)."
+  local host port user prefix pw a
+  host="${MQTT_HOST:-$(json_get "$cfg" mqtt_host)}"
+  port="${MQTT_PORT:-$(json_get "$cfg" mqtt_port)}"
+  user="${MQTT_USER:-$(json_get "$cfg" mqtt_user)}"
+  prefix="${MQTT_DISCOVERY_PREFIX:-$(json_get "$cfg" mqtt_discovery_prefix)}"
+  a="$(ask "Host [$host]:")"; host="${a:-$host}"
+  a="$(ask "Port [$port]:")"; port="${a:-$port}"
+  a="$(ask "User [$user]:")"; user="${a:-$user}"
+  local pw_from="keep the tablet's"; [[ -n "$MQTT_PASSWORD" ]] && pw_from="from toolbox.conf"
+  flush_input
+  read -r -s -p "Password (hidden) [$pw_from]: " pw; echo >&2
+  [[ -n "$pw" ]] || pw="$MQTT_PASSWORD"
+  a="$(ask "Discovery prefix [$prefix]:")"; prefix="${a:-$prefix}"
+  [[ -n "$host" ]] || { say_err "MQTT not set: host missing"; return 1; }
+  [[ "$port" =~ ^[0-9]+$ ]] && (( port >= 1 && port <= 65535 )) || { say_err "MQTT not set: port must be 1 to 65535"; return 1; }
+  say_info "Host $host, port $port, user ${user:-(none)}, password $([[ -n "$pw" ]] && echo "new" || echo "unchanged"), prefix $prefix"
+  confirm "Send these MQTT settings to the tablet?" || { say_info "Cancelled"; return 0; }
+  # The JSON goes as a file, so the password is in no command line; deleted on both sides.
+  local tmp; tmp="$(mktemp)"; chmod 600 "$tmp"
+  MQTT_PW="$pw" python3 -I -c '
+import json, os, sys
+c = {"mqtt_enabled": True, "mqtt_host": sys.argv[1], "mqtt_port": int(sys.argv[2]),
+     "mqtt_user": sys.argv[3], "mqtt_discovery_prefix": sys.argv[4]}
+if os.environ["MQTT_PW"]:
+    c["mqtt_password"] = os.environ["MQTT_PW"]
+print(json.dumps(c))
+' "$host" "$port" "$user" "$prefix" > "$tmp"
+  local dst="/data/local/tmp/roomscreen-mqtt.json" res
+  if A push "$tmp" "$dst" >/dev/null 2>&1; then
+    res="$(A shell "curl -s -m 10 -X POST --data-binary @$dst http://127.0.0.1:$LED_HTTP_PORT/api/config; rm -f $dst" 2>&1 | tr -d '\r')"
+  else
+    res=""
+  fi
+  rm -f "$tmp"
+  [[ -n "$res" ]] || { say_err "MQTT not set: copy to the tablet failed"; return 1; }
+  local err; err="$(json_get "$res" error)"
+  [[ -z "$err" || -n "$(json_get "$res" version)" ]] || { say_err "MQTT not set: $err"; return 1; }
+  say_info "Saved. Waiting 5 s for the connection..."
+  sleep 5
+  st="$(led_api status)"
+  if [[ "$(json_get "$st" mqtt.connected)" == "true" ]]; then
+    say_ok "MQTT connected: $host:$port"
+  else
+    say_err "MQTT not connected: $(json_get "$st" mqtt.error)"; return 1
+  fi
+}
 menu_mods() {
   require_adb || return 1
   while true; do
@@ -798,6 +875,7 @@ menu_mods() {
     echo "  n) Navigation buttons (accessibility app)" >&2
     echo "  w) Wallpaper (set an image, reset; needs the Room Screen LED app)" >&2
     echo "  k) Send key (back, home, recents)" >&2
+    echo "  m) Room Screen LED: MQTT (send the settings from this PC)" >&2
     echo "  b) Back" >&2
     case "$(ask 'Choice:')" in
       o) mods_orientation ;;
@@ -805,6 +883,7 @@ menu_mods() {
       n) mods_navigation ;;
       w) mods_wallpaper ;;
       k) mods_sendkey ;;
+      m) mods_mqtt ;;
       b|"") return 0 ;;
       *) say_warn "Unknown choice" ;;
     esac

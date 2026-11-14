@@ -26,5 +26,15 @@
 # 1 = boot images start the Room Screen LED daemon (init service toolbox_led), 0 = off
 #LED_SERVICE=1
 
+# HTTP port of the Room Screen LED daemon on the tablet
+#LED_HTTP_PORT=8765
+
+# Defaults for "6) Mods > Room Screen LED: MQTT" (empty = ask; the password is stored in plain text)
+#MQTT_HOST=""
+#MQTT_PORT=1883
+#MQTT_USER=""
+#MQTT_PASSWORD=""
+#MQTT_DISCOVERY_PREFIX="homeassistant"
+
 # Packages shown and switched by "4) Updates"
 #UPDATE_PKGS=(Condeco.Connectv2 com.condecosoftware.connectv2install com.fsl.android.ota)

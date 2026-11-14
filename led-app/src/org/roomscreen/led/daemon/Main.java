@@ -14,7 +14,7 @@ import java.lang.reflect.Method;
  * serves the HTTP API and the MQTT bridge.
  */
 public final class Main {
-    static final String VERSION = "0.9";
+    static final String VERSION = "0.10";
 
     private Main() {
     }
