@@ -3,7 +3,8 @@
 Controls the RGB status LED of a Condeco V2 room screen, reports the cards read
 by its card reader and switches the display off and on: locally on the tablet,
 over an HTTP API and over MQTT as Home Assistant entities (light, card sensor,
-switches for the screen, "wake screen on touch" and the card types).
+switches for the screen, "wake screen on touch" and the card types, a screen
+brightness slider).
 
 ## Why there is a daemon
 The firmware drives the LED through its own binder service `conrgbledsys`
@@ -41,7 +42,9 @@ as one).
   `0x01` HID Prox 125 kHz, `0x02` HID iClass, `0x04` ISO 14443A, `0x08` ISO 15693).
   **Enable only the types in use.** With all four enabled (factory setting `0F`)
   the reader detects phones but no cards. With only ISO 14443A it reads Mifare
-  Classic, DESFire and NTAG cards.
+  Classic, DESFire and NTAG cards. The reader loses this setting at every boot
+  (`rfidmanagerd` seems to reload its firmware), so the daemon stores the chosen
+  types (`rfid.card_types` in `config.properties`) and sets them again at start.
 - **Phones** are detected too, with a new random ID (`08…`) each time.
 - Only one process should read the queue. The preinstalled Condeco test app and the
   Condeco app also read it while they run.
@@ -61,6 +64,9 @@ itself stays awake.
 - **Wake screen on touch** (default on): when switched off, touching the dark
   screen does nothing; only Home Assistant or the HTTP API switch the display on.
   Stored in `config.properties` (`screen.wake_on_touch`).
+- **Brightness:** Android's `screen_brightness` (10 to 255, manual mode), shown as
+  1 to 100 %. The daemon sets it with the `settings` tool and checks every 10 s
+  for changes made on the tablet.
 - No timeout: the display goes off only on command. After a restart of the daemon
   or the tablet the display is on.
 
@@ -99,8 +105,8 @@ landscape, stacked in portrait). Changes from Home Assistant show up within
 |---|---|
 | `GET /api/led` | current state |
 | `POST /api/led` | change state, JSON body, all keys optional: `on`, `rgb` (`"RRGGBB"`), `r`, `g`, `b`, `brightness` (0-255). A colour or brightness without `on` switches the LED on. |
-| `GET /api/screen` | `{"on":true,"wake_on_touch":true,"error":null}` |
-| `POST /api/screen` | `{"on":false}` / `{"on":true}` switches the display, `{"wake_on_touch":false}` switches "wake screen on touch" off |
+| `GET /api/screen` | `{"on":true,"wake_on_touch":true,"brightness":59,"error":null}` |
+| `POST /api/screen` | `{"on":false}` / `{"on":true}` switches the display, `{"wake_on_touch":false}` switches "wake screen on touch" off, `{"brightness":60}` sets the brightness in percent |
 | `GET /api/card` | last card: `{"id":"A1B2C3D4","time":"2026-11-13T22:50:09+01:00"}` (`null` values if none yet) |
 | `GET /api/status` | version, serial, LED service error, MQTT status, card reader (`card_types`, error, last card), screen |
 | `GET /api/config`, `POST /api/config` | settings, only from the tablet itself. Keys: `mqtt_enabled`, `mqtt_host`, `mqtt_port`, `mqtt_user`, `mqtt_password`, `mqtt_discovery_prefix`, `new_token` (true), `card_types` (bit mask, see above) |
@@ -138,9 +144,11 @@ and announces itself with MQTT discovery:
 | `homeassistant/switch/roomscreen_<serial>/screen/config`, `…/screen_wake_on_touch/config` | discovery of the switches "Screen" and "Wake screen on touch" (retained) |
 | `roomscreen/<serial>/screen/state`, `roomscreen/<serial>/screen/set` | `ON` / `OFF` |
 | `roomscreen/<serial>/screen_wake_on_touch/state`, `roomscreen/<serial>/screen_wake_on_touch/set` | `ON` / `OFF` |
+| `homeassistant/number/roomscreen_<serial>/screen_brightness/config` | discovery of the brightness slider (retained) |
+| `roomscreen/<serial>/screen_brightness/state`, `roomscreen/<serial>/screen_brightness/set` | `1` to `100` |
 
 Home Assistant shows the device "Room Screen <serial>" with the light "Status LED",
-the sensor "Last card", the switches "Screen" and "Wake screen on touch" and the
+the sensor "Last card", the switches "Screen" and "Wake screen on touch", the slider "Screen brightness" and the
 configuration switches "Card type …". The sensor's
 state is the card ID, the attribute `time` the time of the presentation. Because
 `time` changes with every presentation, a state trigger without `to:` also fires

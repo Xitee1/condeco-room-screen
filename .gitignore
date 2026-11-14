@@ -5,6 +5,8 @@ provision/toolbox.conf
 
 # browser APK, download separately (see provision/apks/README.md)
 provision/apks/cromite.apk
+provision/apks/webview.apk
+provision/apks/fully-kiosk.apk
 
 # build output of the LED app
 led-app/build/

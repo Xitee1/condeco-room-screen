@@ -2,6 +2,8 @@ package org.roomscreen.led.daemon;
 
 import android.os.IBinder;
 
+import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.lang.reflect.Method;
 import java.util.concurrent.CopyOnWriteArrayList;
 
@@ -20,14 +22,23 @@ import java.util.concurrent.CopyOnWriteArrayList;
  * asks the daemon to switch the display on and closes. With "wake screen on touch"
  * switched off, a touch does not switch the display on (stored as
  * screen.wake_on_touch, default true).
+ *
+ * Brightness: Android's setting screen_brightness (10 to 255, set to manual mode),
+ * shown as 1 to 100 %. The shell may change it with the settings tool. Changes
+ * made on the tablet itself are picked up every 10 seconds.
  */
 final class Screen {
     interface Listener {
         void onScreenChanged(boolean on);
 
         void onWakeOnTouchChanged(boolean enabled);
+
+        void onBrightnessChanged(int percent);
     }
 
+    private static final int BRIGHTNESS_MIN = 10;
+    private static final int BRIGHTNESS_MAX = 255;
+    private static final long BRIGHTNESS_POLL_MS = 10000;
     private static final int POWER_MODE_OFF = 0;
     private static final int POWER_MODE_NORMAL = 2;
     private static final String OFF_ACTIVITY = "org.roomscreen.led/.ScreenOffActivity";
@@ -36,6 +47,7 @@ final class Screen {
     private final CopyOnWriteArrayList<Listener> listeners = new CopyOnWriteArrayList<>();
     private volatile boolean on = true;
     private volatile String lastError;
+    private volatile int brightness = -1;
 
     Screen(Store store) {
         this.store = store;
@@ -81,6 +93,83 @@ final class Screen {
         } catch (Exception e) {
             lastError = describe(e);
             Log.w("Display not switched on: " + lastError);
+        }
+        brightness = readBrightness();
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (true) {
+                    try {
+                        Thread.sleep(BRIGHTNESS_POLL_MS);
+                    } catch (InterruptedException e) {
+                        return;
+                    }
+                    int now = readBrightness();
+                    if (now >= 0 && now != brightness) {
+                        brightness = now;
+                        for (Listener l : listeners) {
+                            l.onBrightnessChanged(now);
+                        }
+                    }
+                }
+            }
+        }, "brightness");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Brightness in percent (1 to 100), -1 if unknown. */
+    int brightness() {
+        return brightness;
+    }
+
+    /** Sets the brightness in percent (1 to 100); returns false if the setting was refused. */
+    boolean setBrightness(int percent) {
+        int p = Math.max(1, Math.min(100, percent));
+        int raw = BRIGHTNESS_MIN + Math.round((p - 1) * (BRIGHTNESS_MAX - BRIGHTNESS_MIN) / 99f);
+        boolean ok = settings("put", "system", "screen_brightness_mode", "0") != null
+                && settings("put", "system", "screen_brightness", Integer.toString(raw)) != null;
+        if (ok) {
+            brightness = p;
+            Log.i("Screen brightness " + p + " % (" + raw + ")");
+        } else {
+            Log.w("Screen brightness not set: " + p + " %");
+        }
+        for (Listener l : listeners) {
+            l.onBrightnessChanged(brightness);
+        }
+        return ok;
+    }
+
+    private static int readBrightness() {
+        String v = settings("get", "system", "screen_brightness");
+        try {
+            int raw = Integer.parseInt(v.trim());
+            raw = Math.max(BRIGHTNESS_MIN, Math.min(BRIGHTNESS_MAX, raw));
+            return 1 + Math.round((raw - BRIGHTNESS_MIN) * 99f / (BRIGHTNESS_MAX - BRIGHTNESS_MIN));
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Runs /system/bin/settings; returns its output, null if it failed. */
+    private static String settings(String... args) {
+        try {
+            String[] cmd = new String[args.length + 1];
+            cmd[0] = "/system/bin/settings";
+            System.arraycopy(args, 0, cmd, 1, args.length);
+            Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            try (InputStream in = p.getInputStream()) {
+                byte[] buf = new byte[256];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    out.write(buf, 0, n);
+                }
+            }
+            return p.waitFor() == 0 ? out.toString("UTF-8") : null;
+        } catch (Exception e) {
+            return null;
         }
     }
 
