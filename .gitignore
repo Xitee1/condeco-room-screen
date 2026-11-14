@@ -3,8 +3,10 @@ provision/devices/
 provision/backups/
 provision/toolbox.conf
 
-# browser APK, download separately (see provision/apks/README.md)
+# third-party APKs, download separately (see provision/apks/README.md)
 provision/apks/cromite.apk
+provision/apks/lawnchair.apk
+provision/apks/virtualsoftkeys.apk
 provision/apks/webview.apk
 provision/apks/fully-kiosk.apk
 

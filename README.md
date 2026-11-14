@@ -7,6 +7,13 @@ example a Home Assistant dashboard with a controllable status LED, a card reader
 No soldering and no serial console needed: the DIP switch behind the cover puts
 the SoC into USB download mode, everything else runs over micro-USB.
 
+## Disclaimer
+This is an independent hobby project. It is not affiliated with, endorsed by or
+connected to Condeco, Eptura or NXP. All trademarks belong to their owners. No
+firmware or proprietary software from these companies is distributed here (for
+the U-Boot files see [U-Boot source](#u-boot-source)). Use at your own risk;
+modifying your device may damage it.
+
 ## Contents
 | Folder | Content |
 |---|---|
@@ -16,14 +23,14 @@ the SoC into USB download mode, everything else runs over micro-USB.
 
 ## Quick start (new tablet)
 1. Linux PC with `android-tools`, `imx-usb-loader`, `python`, `cpio`, `sudo`, optional `e2fsprogs`; install `provision/99-imx-condeco.rules` to `/etc/udev/rules.d/`.
-2. Download Cromite 138 into `provision/apks/` (see [`provision/apks/README.md`](provision/apks/README.md)).
+2. Download the third-party APKs (Cromite, Lawnchair, VirtualSoftKeys; for Fully Kiosk also the re-signed WebView) into `provision/apks/`, see [`provision/apks/README.md`](provision/apks/README.md).
 3. Tablet: open the cover, DIP switch to download mode (`Off, On, Off, Off`), micro-USB to the PC, 12V.
 4. `cd provision && ./condeco-toolbox.sh` and follow "Typical run on a new tablet" in [`provision/README.md`](provision/README.md).
 
 ## What is not in this repository
 - eMMC backups and the per-device folders (`provision/backups/`, `provision/devices/`): private, large, created by the toolbox.
 - Stock Condeco firmware images. The toolbox reads each tablet's own boot partition.
-- Cromite APK (138 MB, over the GitHub file limit): download link and checksum in `provision/apks/README.md`.
+- Third-party APKs (Cromite, Lawnchair, VirtualSoftKeys, WebView, Fully Kiosk): download links and checksums in `provision/apks/README.md`.
 
 Private details in the docs and logs are replaced by placeholders: device serials
 (`SERIAL-TABLET-1`, `SERIAL-TABLET-2`), MAC addresses (`MAC-REDACTED`), local IP
@@ -34,8 +41,6 @@ addresses (`<tablet-ip>`, `<broker-ip>`, …) and the dashboard URL (`ha.example
 |---|---|---|
 | `provision/images/uboot.imx` | stock U-Boot 2017.03 read from boot0 of a Condeco V2 (Condeco build based on NXP `uboot-imx`, see below) | GPL-2.0 |
 | `provision/images/uboot-ums.imx`, `uboot-fastboot.imx` | the same with a 12-byte patch of the default boot command | GPL-2.0 |
-| `provision/apks/lawnchair.apk` | Lawnchair 1.2.0.1884 | GPL-3.0 |
-| `provision/apks/virtualsoftkeys.apk` | VirtualSoftKeys 0.2.0.180212.1, F-Droid | Apache-2.0 |
 
 ### U-Boot source
 The U-Boot files are GPL-2.0. Their exact source is **not public**:
