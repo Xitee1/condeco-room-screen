@@ -5,11 +5,38 @@ APKs in this folder are offered by "4) Apps > Install" of the toolbox.
 | File | App | Note |
 |---|---|---|
 | `room-screen-led.apk` | Room Screen LED 0.2 (`org.roomscreen.led`) | built from `../../led-app/` |
-| `lawnchair.apk` | Lawnchair 1.2.0.1884 (`ch.deletescape.lawnchair`) | launcher; enable Settings > Behavior > Screen rotation |
-| `virtualsoftkeys.apk` | VirtualSoftKeys 0.2.0.180212.1 (`tw.com.daxia.virtualsoftkeys`) | navigation buttons; enable with "5) Mods > Navigation buttons" |
+| `lawnchair.apk` | Lawnchair 1.2.0.1884 (`ch.deletescape.lawnchair`) | launcher; enable Settings > Behavior > Screen rotation; **not in the repository**, download below |
+| `virtualsoftkeys.apk` | VirtualSoftKeys 0.2.0.180212.1 (`tw.com.daxia.virtualsoftkeys`) | navigation buttons; enable with "5) Mods > Navigation buttons"; **not in the repository**, download below |
 | `cromite.apk` | Cromite 138.0.7204.97 (`org.cromite.cromite`) | **not in the repository**, download below |
 | `webview.apk` | Android System WebView 138.0.7204.63 (`com.android.webview`) | **not in the repository**, download and re-sign below |
 | `fully-kiosk.apk` | Fully Kiosk Browser 1.61.4 (`de.ozerov.fully`) | **not in the repository**, download below |
+
+## Lawnchair (launcher)
+Lawnchair 1.2 runs on Android 8 and can rotate the home screen. GPL-3.0, source in
+the same repository.
+
+- Release: https://github.com/LawnchairLauncher/lawnchair/releases/tag/1.2.0.1884
+- Asset: `Lawnchair-1.2.0.1884.apk`, 4,252,894 bytes
+- SHA-256: `47525c98210fe738414ec2d77d170a51f0ced55ed624499ae2ab9cf804d4865d`
+
+```bash
+curl -L -o lawnchair.apk \
+    https://github.com/LawnchairLauncher/lawnchair/releases/download/1.2.0.1884/Lawnchair-1.2.0.1884.apk
+sha256sum lawnchair.apk
+```
+
+## VirtualSoftKeys (navigation buttons)
+Draws back, home and recents buttons, because the Condeco build has no navigation
+bar. Apache-2.0, from F-Droid.
+
+- F-Droid: https://f-droid.org/packages/tw.com.daxia.virtualsoftkeys/
+- File: `tw.com.daxia.virtualsoftkeys_10.apk`, 1,905,985 bytes
+- SHA-256: `906da7b19525db9424118a057bed3bd26cbbc3d0d14e5fdcfc1d3369f854dfe7`
+
+```bash
+curl -L -o virtualsoftkeys.apk https://f-droid.org/repo/tw.com.daxia.virtualsoftkeys_10.apk
+sha256sum virtualsoftkeys.apk
+```
 
 ## Cromite (browser for the dashboard)
 Cromite 138 is the last Chromium-based browser that still runs on Android 8
