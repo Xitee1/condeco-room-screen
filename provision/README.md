@@ -35,7 +35,7 @@ No soldering, no serial console: DIP switch, micro-USB and the 12V supply.
 | 3 | Boot to RAM | Builds the current boot image and boots it from RAM: Android with ADB, touch fix, LED daemon and the saved autostart. Writes nothing |
 | 4 | Updates | Shows the vendor update packages, disables or enables them all |
 | 5 | Apps | Installs an APK from `apks/` or any path, uninstalls user apps, lists user apps |
-| 6 | Mods | Orientation (landscape, portrait, flipped, auto-rotate), launcher (lists every installed launcher), navigation buttons (enables an accessibility service plus "display over other apps"), wallpaper (an image from `wallpapers/` or any path, or reset; see below), send key (back, home, recents), Room Screen LED MQTT settings, ADB over network (see below) |
+| 6 | Mods | Orientation (landscape, portrait, flipped, auto-rotate), launcher (lists every installed launcher), navigation buttons (enables an accessibility service plus "display over other apps"), wallpaper (an image from `wallpapers/` or any path, or reset; see below), time server (NTP) and time zone (see below), send key (back, home, recents), Room Screen LED MQTT settings, ADB over network (see below) |
 | 7 | Autostart | Chooses an app, a URL (in a chosen browser) or nothing to start after boot. Only saves the setting (`devices/<serial>/autostart.cmd`, `autostart.txt`); marked with `*` in the menu because it takes effect only with step 8 |
 | 8 | Permanently flash | Builds the current boot image and writes it to the boot partition (fastboot with the DIP on normal, U-Boot ums with the DIP on download) |
 | n | Network | Connects ADB over the network to a tablet (IP or host name, the last one is suggested) or disconnects one tablet's network connection (other ADB devices are never listed or touched) |
@@ -230,6 +230,23 @@ tablet's. The settings go as a JSON file to `/data/local/tmp`, are posted to
 the file is deleted. After 5 s the toolbox reports "MQTT connected: host:port" or
 "MQTT not connected: reason". `toolbox.conf` is not in git, but a password there is
 stored in plain text.
+
+## Time server and time zone
+"6) Mods > Time server (NTP) and time zone" shows the NTP server, when the tablet
+last fetched the time, the time and the time zone, then:
+
+- **NTP server**: "Set NTP server" asks for one or more servers (default `NTP_SERVER`
+  from `toolbox.conf`) and switches automatic time on; "Firmware default" removes the
+  setting. The Condeco firmware reads its server list from the global setting
+  `ntp_servers` (`a;b;`), not from Android's `ntp_server`; without it the firmware list
+  applies (`time.android.com`, `time.apple.com`, `time.google.com`,
+  `2.android.pool.ntp.org`, plus `time.local` on 8.4.6). Some tablets come with
+  `ntp_servers` = `0.0.0.0;` and never get the time (clock at 1969), so set a server
+  there. The list is read at boot: the toolbox offers a reboot.
+- **Time zone**: the shell may not set it (`SET_TIME_ZONE` is for system apps only;
+  the Condeco app has it because it is signed with Condeco's platform key). So the
+  toolbox opens "Date & time" on the tablet; switch off "Automatic time zone" if
+  shown and choose the zone there. The toolbox then shows the new zone.
 
 ## Known limits
 - **Ethernet at 1 Gbit/s is unreliable.** On a gigabit switch port the link comes

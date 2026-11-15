@@ -49,6 +49,7 @@ MQTT_PORT=1883
 MQTT_USER=""
 MQTT_PASSWORD=""
 MQTT_DISCOVERY_PREFIX="homeassistant"
+NTP_SERVER=""                     # default for "6) Mods > Time server and time zone"; empty = ask
 
 CONF="$HERE/toolbox.conf"
 # shellcheck source=/dev/null
@@ -797,6 +798,56 @@ mods_sendkey() {
   esac
   A shell input keyevent "$code" && say_ok "Key sent: $sel" || { say_err "Key not sent: $sel"; return 1; }
 }
+ntp_dumpsys() { A shell dumpsys network_time_update_service 2>/dev/null | tr -d '\r'; }
+mods_time() {
+  # NTP: the Condeco firmware reads the server list from the global setting ntp_servers
+  # ("a;b;"), else from config_ntpServers. Some tablets have ntp_servers = "0.0.0.0;" (no time).
+  # The list is read at boot, so a new server takes effect after a reboot.
+  # Time zone: the shell may not set it (no SET_TIME_ZONE), so "Date & time" opens on the tablet.
+  local saved list fetch
+  saved="$(A shell settings get global ntp_servers | tr -d '\r')"
+  list="$(ntp_dumpsys | sed -n 's/^ *Servers list: *//p' | sed 's/;$//; s/;/, /g')"
+  fetch="$(ntp_dumpsys | sed -n 's/^ *LastNtpFetchTime: *//p')"
+  if [[ -z "$saved" || "$saved" == null ]]; then say_info "NTP server:   firmware default ($list)"
+  else say_info "NTP server:   $list (saved setting)"; fi
+  if [[ -z "$fetch" || "$fetch" == -* ]]; then say_info "Last fetch:   never since boot"
+  else say_info "Last fetch:   ${fetch#+} after boot"; fi
+  say_info "Auto time:    $([[ "$(A shell settings get global auto_time | tr -d '\r')" == 1 ]] && echo on || echo off)"
+  say_info "Time:         $(A shell date | tr -d '\r')"
+  say_info "Time zone:    $(A shell getprop persist.sys.timezone | tr -d '\r')"
+  local changed=0 sel
+  sel="$(choose "NTP server:" "Set NTP server" "Firmware default" "Keep")" || return 0
+  case "$sel" in
+    "Set NTP server")
+      local def="${NTP_SERVER:-}" a
+      [[ -z "$def" && -n "$saved" && "$saved" != null ]] && def="$(printf '%s' "$saved" | sed 's/;$//; s/;/ /g')"
+      a="$(ask "NTP server(s), separated by spaces [$def]:")"; a="${a:-$def}"
+      local servers; servers="$(printf '%s' "$a" | tr ',;' '  ' | xargs | sed 's/ /;/g')"
+      [[ -n "$servers" ]] || { say_err "NTP server not set: no server entered"; return 1; }
+      A shell settings put global ntp_servers "'$servers;'" >/dev/null
+      A shell settings put global auto_time 1 >/dev/null
+      say_ok "NTP server set: ${servers//;/, } (automatic time on)"
+      changed=1 ;;
+    "Firmware default")
+      A shell settings delete global ntp_servers >/dev/null
+      say_ok "NTP server set: firmware default"
+      changed=1 ;;
+  esac
+  if confirm "Open 'Date & time' on the tablet to choose the time zone?"; then
+    A shell am start -a android.settings.DATE_SETTINGS >/dev/null 2>&1 \
+      || { say_err "'Date & time' not opened on the tablet"; return 1; }
+    say_info "On the tablet: switch off 'Automatic time zone' if shown, then 'Select time zone'."
+    ask "Press Enter when the time zone is chosen on the tablet:" >/dev/null
+    say_ok "Time zone: $(A shell getprop persist.sys.timezone | tr -d '\r')"
+  fi
+  if [[ "$changed" == 1 ]]; then
+    say_warn "Not active yet: the NTP server takes effect after a reboot."
+    if confirm "Reboot the tablet now?"; then
+      A reboot >/dev/null 2>&1 && say_ok "Tablet reboots" || { say_err "Tablet not rebooted"; return 1; }
+      say_info "Over the network adb reconnects within a minute after the reboot."
+    fi
+  fi
+}
 mods_wallpaper() {
   # The shell may not set the wallpaper (no SET_WALLPAPER), so the Room Screen
   # LED app does it: the image goes to /sdcard, the app's WallpaperReceiver sets it.
@@ -970,6 +1021,7 @@ menu_mods() {
     echo "  l) Launcher" >&2
     echo "  n) Navigation buttons (accessibility app)" >&2
     echo "  w) Wallpaper (set an image, reset; needs the Room Screen LED app)" >&2
+    echo "  t) Time server (NTP) and time zone" >&2
     echo "  k) Send key (back, home, recents)" >&2
     echo "  m) Room Screen LED: MQTT (send the settings from this PC)" >&2
     echo "  a) ADB over network (now, or at every boot *)" >&2
@@ -980,6 +1032,7 @@ menu_mods() {
       l) mods_launcher ;;
       n) mods_navigation ;;
       w) mods_wallpaper ;;
+      t) mods_time ;;
       k) mods_sendkey ;;
       m) mods_mqtt ;;
       a) mods_adb_network ;;
@@ -1272,7 +1325,7 @@ menu() {
   3) Boot to RAM          starts Android with ADB, writes nothing
   4) Updates              show, disable, enable
   5) Apps                 install, uninstall
-  6) Mods                 orientation, launcher, navigation, wallpaper, keys, MQTT, ADB over network *
+  6) Mods                 orientation, launcher, navigation, wallpaper, time, keys, MQTT, ADB over network *
   7) Autostart *          app, URL in a browser, none
   8) Permanently flash    writes the boot image to the tablet
   n) Network              connect or disconnect ADB over network

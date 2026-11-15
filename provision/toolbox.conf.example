@@ -39,5 +39,8 @@
 #MQTT_PASSWORD=""
 #MQTT_DISCOVERY_PREFIX="homeassistant"
 
+# Default for "6) Mods > Time server (NTP) and time zone" (empty = ask), e.g. "192.168.1.1"
+#NTP_SERVER=""
+
 # Packages shown and switched by "4) Updates"
 #UPDATE_PKGS=(Condeco.Connectv2 com.condecosoftware.connectv2install com.fsl.android.ota)
