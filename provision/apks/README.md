@@ -4,7 +4,7 @@ APKs in this folder are offered by "4) Apps > Install" of the toolbox.
 
 | File | App | Note |
 |---|---|---|
-| `room-screen-led.apk` | Room Screen LED 0.10 (`org.roomscreen.led`) | built from `../../led-app/` |
+| `room-screen-led.apk` | Room Screen LED 0.11 (`org.roomscreen.led`) | built from `../../led-app/` |
 | `lawnchair.apk` | Lawnchair 1.2.0.1884 (`ch.deletescape.lawnchair`) | launcher; enable Settings > Behavior > Screen rotation; **not in the repository**, download below |
 | `virtualsoftkeys.apk` | VirtualSoftKeys 0.2.0.180212.1 (`tw.com.daxia.virtualsoftkeys`) | navigation buttons; enable with "5) Mods > Navigation buttons"; **not in the repository**, download below |
 | `cromite.apk` | Cromite 138.0.7204.97 (`org.cromite.cromite`) | **not in the repository**, download below |

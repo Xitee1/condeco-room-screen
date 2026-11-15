@@ -42,14 +42,22 @@ import java.nio.charset.StandardCharsets;
  *   <prefix>/number/roomscreen_<serial>/beacon_minor/config   discovery of beacon minor (retained)
  *   roomscreen/<serial>/beacon/state                 {"on":"ON","uuid":"…","major":1,"minor":1} (retained)
  *   roomscreen/<serial>/beacon/<on|uuid|major|minor>/set   from Home Assistant
+ *   <prefix>/sensor/roomscreen_<serial>/<ip|network|wifi_rssi|foreground_app|last_boot>/config
+ *                                                    discovery of the diagnostic sensors (retained)
+ *   roomscreen/<serial>/device/state                 {"ip":"192.168.1.20","network":"Ethernet","wifi_rssi":null,
+ *                                                    "foreground_app":"de.ozerov.fully","last_boot":"…"} (retained)
+ *
+ * The device block carries firmware and app version ("8.3.14, LED app 0.11"), the serial
+ * number and the MAC addresses (as connections), so Home Assistant can link the device.
  */
-final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon.Listener {
+final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon.Listener, Device.Listener {
     private static final int KEEP_ALIVE = 60;
 
     private final Led led;
     private final Rfid rfid;
     private final Screen screen;
     private final Beacon beacon;
+    private final Device device;
     private final Store store;
     private final String serial;
     private final Object writeLock = new Object();
@@ -66,12 +74,14 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon
     private volatile OutputStream out;
     private volatile boolean connected;
     private volatile String lastError;
+    private volatile String announcedMacs = "";
 
-    Mqtt(Led led, Rfid rfid, Screen screen, Beacon beacon, Store store, String serial) {
+    Mqtt(Led led, Rfid rfid, Screen screen, Beacon beacon, Device device, Store store, String serial) {
         this.led = led;
         this.rfid = rfid;
         this.screen = screen;
         this.beacon = beacon;
+        this.device = device;
         this.store = store;
         this.serial = serial;
     }
@@ -122,6 +132,10 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon
 
     private String beaconCommandTopic(String key) {
         return baseTopic() + "/beacon/" + key + "/set";
+    }
+
+    private String deviceTopic() {
+        return baseTopic() + "/device/state";
     }
 
     private String typesTopic() {
@@ -471,6 +485,26 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon
     }
 
     @Override
+    public void onDeviceChanged(Device d) {
+        if (!connected) {
+            return;
+        }
+        try {
+            if (!macs(d).equals(announcedMacs)) {
+                announce();        // MAC addresses became known: send the device block again
+            } else {
+                publish(deviceTopic(), d.state().toString(), true);
+            }
+        } catch (Exception e) {
+            Log.w("MQTT device information not sent: " + e.getMessage());
+        }
+    }
+
+    private static String macs(Device d) {
+        return d.macEthernet() + " " + d.macWifi();
+    }
+
+    @Override
     public void onCardTypes(int types) {
         if (!connected || types < 0) {
             return;
@@ -500,7 +534,22 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon
         device.put("name", "Room Screen " + serial);
         device.put("manufacturer", "Condeco");
         device.put("model", "Condeco V2 room screen");
-        device.put("sw_version", Main.VERSION);
+        String fw = this.device.firmware();
+        device.put("sw_version", (fw.isEmpty() ? "" : fw + ", ") + "LED app " + Main.VERSION);
+        device.put("serial_number", serial);
+        JSONArray connections = new JSONArray();
+        String macEth = this.device.macEthernet();
+        String macWifi = this.device.macWifi();
+        if (macEth != null) {
+            connections.put(new JSONArray().put("mac").put(macEth));
+        }
+        if (macWifi != null) {
+            connections.put(new JSONArray().put("mac").put(macWifi));
+        }
+        if (connections.length() > 0) {
+            device.put("connections", connections);
+        }
+        announcedMacs = macs(this.device);
 
         JSONObject cfg = new JSONObject();
         cfg.put("name", "Status LED");
@@ -630,8 +679,35 @@ final class Mqtt implements Led.Listener, Rfid.Listener, Screen.Listener, Beacon
             publish(discoveryPrefix() + "/switch/" + id + "/card_" + TYPE_KEYS[i] + "/config", sw.toString(), true);
         }
 
+        String[] diagKeys = {"ip", "network", "wifi_rssi", "foreground_app", "last_boot"};
+        String[] diagNames = {"IP address", "Network", "Wi-Fi signal", "Foreground app", "Last boot"};
+        String[] diagIcons = {"mdi:ip-network", "mdi:lan", null, "mdi:application", null};
+        for (int i = 0; i < diagKeys.length; i++) {
+            JSONObject diag = new JSONObject();
+            diag.put("name", diagNames[i]);
+            diag.put("unique_id", id + "_" + diagKeys[i]);
+            diag.put("object_id", id + "_" + diagKeys[i]);
+            if (diagIcons[i] != null) {
+                diag.put("icon", diagIcons[i]);
+            }
+            diag.put("entity_category", "diagnostic");
+            diag.put("state_topic", deviceTopic());
+            diag.put("value_template", "{{ value_json." + diagKeys[i] + " }}");
+            if (diagKeys[i].equals("wifi_rssi")) {
+                diag.put("device_class", "signal_strength");
+                diag.put("unit_of_measurement", "dBm");
+                diag.put("state_class", "measurement");
+            } else if (diagKeys[i].equals("last_boot")) {
+                diag.put("device_class", "timestamp");
+            }
+            diag.put("availability_topic", availabilityTopic());
+            diag.put("device", device);
+            publish(discoveryPrefix() + "/sensor/" + id + "/" + diagKeys[i] + "/config", diag.toString(), true);
+        }
+
         publish(availabilityTopic(), "online", true);
         publish(stateTopic(), stateJson(led.state()).toString(), true);
+        publish(deviceTopic(), this.device.state().toString(), true);
         if (rfid.last() != null) {
             publish(cardTopic(), cardJson(rfid.last()).toString(), true);
         }
