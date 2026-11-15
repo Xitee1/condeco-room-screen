@@ -10,11 +10,11 @@ import java.lang.reflect.Method;
  *   CLASSPATH=/data/app/org.roomscreen.led-.../base.apk \
  *       app_process /system/bin org.roomscreen.led.daemon.Main
  *
- * Restores the last LED state, reads the card reader, sets the Bluetooth beacon, then
- * serves the HTTP API and the MQTT bridge.
+ * Restores the last LED state, reads the card reader, sets the Bluetooth beacon, reads the
+ * device and network information, then serves the HTTP API and the MQTT bridge.
  */
 public final class Main {
-    static final String VERSION = "0.10";
+    static final String VERSION = "0.11";
 
     private Main() {
     }
@@ -32,11 +32,13 @@ public final class Main {
         Screen screen = new Screen(store);
         screen.init();
         Beacon beacon = new Beacon(store);
-        Mqtt mqtt = new Mqtt(led, rfid, screen, beacon, store, serial);
+        Device device = new Device();
+        Mqtt mqtt = new Mqtt(led, rfid, screen, beacon, device, store, serial);
         led.addListener(mqtt);
         rfid.addListener(mqtt);
         screen.addListener(mqtt);
         beacon.addListener(mqtt);
+        device.addListener(mqtt);
 
         HttpApi api;
         try {
@@ -49,11 +51,12 @@ public final class Main {
         Log.i("HTTP API on port " + api.port());
         rfid.start();
         beacon.start();
+        device.start();
         mqtt.start();
         api.serve();
     }
 
-    private static String systemProperty(String key, String fallback) {
+    static String systemProperty(String key, String fallback) {
         try {
             Class<?> sp = Class.forName("android.os.SystemProperties");
             Method get = sp.getMethod("get", String.class, String.class);

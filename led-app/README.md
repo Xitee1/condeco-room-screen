@@ -198,14 +198,32 @@ QoS 0, and announces itself with MQTT discovery:
 | `homeassistant/switch/roomscreen_<serial>/beacon/config`, `homeassistant/text/…/beacon_uuid/config`, `homeassistant/number/…/beacon_major/config`, `…/beacon_minor/config` | discovery of the beacon switch, UUID text and major/minor numbers (retained) |
 | `roomscreen/<serial>/beacon/state` | `{"on":"OFF","uuid":"…","major":1,"minor":1}` (retained) |
 | `roomscreen/<serial>/beacon/on/set`, `…/beacon/uuid/set`, `…/beacon/major/set`, `…/beacon/minor/set` | `ON` / `OFF`, UUID, `0` to `65535` |
+| `homeassistant/sensor/roomscreen_<serial>/<ip\|network\|wifi_rssi\|foreground_app\|last_boot>/config` | discovery of the diagnostic sensors (retained) |
+| `roomscreen/<serial>/device/state` | `{"ip":"192.168.1.20","network":"Ethernet","wifi_rssi":null,"foreground_app":"de.ozerov.fully","last_boot":"2026-11-15T15:26:00+01:00"}` (retained) |
 
 Home Assistant shows the device "Room Screen <serial>" with the light "Status LED",
 the sensor "Last card", the switches "Screen", "Wake screen on touch" and "Bluetooth beacon",
-the slider "Screen brightness" and the configuration entities "Card type …", "Beacon UUID",
-"Beacon major" and "Beacon minor". The sensor's
-state is the card ID, the attribute `time` the time of the presentation. Because
+the slider "Screen brightness", the configuration entities "Card type …", "Beacon UUID",
+"Beacon major" and "Beacon minor", and the diagnostic sensors "IP address", "Network",
+"Wi-Fi signal", "Foreground app" and "Last boot". The sensor "Last card" has the
+state card ID, the attribute `time` the time of the presentation. Because
 `time` changes with every presentation, a state trigger without `to:` also fires
 when the same card is presented again.
+Device information: the device card shows "Firmware: <Condeco firmware>, LED app <version>"
+(e.g. `8.3.14, LED app 0.11`) and the serial number; the MAC addresses of Ethernet and Wi-Fi
+are sent as connections, so Home Assistant can link the device with other integrations
+(router, device tracker). The diagnostic sensors are read every 60 seconds and sent on change:
+
+- "IP address": IPv4 address of Ethernet, else of Wi-Fi
+- "Network": `Ethernet`, `Wi-Fi` or `none`
+- "Wi-Fi signal": signal in dBm, unknown when not on Wi-Fi
+- "Foreground app": package of the app in front, e.g. `de.ozerov.fully` (shows when the
+  kiosk app is gone and the launcher is in front)
+- "Last boot": boot time, unknown while the tablet clock is not set
+
+The shell may not read `/sys/class/net/<if>/address`, so the MAC addresses come from
+`dumpsys ethernet` and `dumpsys wifi`.
+
 When Home Assistant restarts (`homeassistant/status` = `online`), the daemon
 announces itself again. The discovery prefix can be changed in
 `/data/local/tmp/roomscreen-led/config.properties` (`mqtt.discovery_prefix`).
