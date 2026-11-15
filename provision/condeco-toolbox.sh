@@ -117,8 +117,21 @@ one_serial() {
   # $1 = list (one serial per line). Prints exactly one serial or fails.
   local n; n="$(printf '%s' "$1" | grep -c .)"
   [[ "$n" -eq 1 ]] && { printf '%s' "$1"; return 0; }
-  [[ "$n" -gt 1 ]] && say_err "More than one tablet connected, choose one with --serial: $(echo $1)"
+  [[ "$n" -gt 1 ]] && say_several "$1"
   return 1
+}
+say_several() {
+  # $1 = list of serials (one per line).
+  say_err "More than one tablet connected: $(echo $1)"
+  say_info "The toolbox works with exactly one connected tablet. Disconnect the others:"
+  say_info "over the network with 'n) Network', over USB by unplugging the cable."
+}
+several_tablets() {
+  # True (and says so) when more than one tablet is connected over ADB or fastboot.
+  [[ -z "$SER" ]] || return 1
+  local list; list="$( { adb_tablets | awk '{print $1}'; fastboot_tablets; } | sort -u)"
+  [[ "$(printf '%s' "$list" | grep -c .)" -gt 1 ]] || return 1
+  say_several "$list"
 }
 adb_transport() {
   # Prints the ADB transport (USB serial or IP:port) of the tablet: SER, else the single one.
@@ -1266,7 +1279,9 @@ menu() {
   q) Quit
   * requires permanent flash to take effect
 MENU
-    case "$(ask 'Choice:')" in
+    local c; c="$(ask 'Choice:')"
+    [[ "$c" =~ ^[s1-8]$ ]] && several_tablets && continue
+    case "$c" in
       s) stage_status ;;
       1) stage_read ;;
       2) stage_full_backup ;;
@@ -1300,6 +1315,10 @@ if [[ "${TOOLBOX_NO_MAIN:-0}" != "1" ]]; then
   done
   check_tools || { say_err "Requirements missing (see above)."; exit 1; }
   [[ -z "$HOST" ]] || network_connect "$HOST" || exit 1
+  case "${1:-}" in
+    ""|-h|--help) ;;
+    *) several_tablets && exit 1 ;;
+  esac
   case "${1:-}" in
     "")        menu ;;
     status)    stage_status ;;
